@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# 本地工作区与文档（不入库）
+/docs/
+/.workbuddy/
+
+# Rust 构建产物
+app/target/
+app/dist/
+app/dist-tauri/
+
+# 前端构建产物与依赖
+app/web/node_modules/
+app/web/dist/
+
+# sidecar 二进制（build-tauri.sh / CI 自动构建，不入库）
+app/crates/shell/binaries/
+
+# Tauri 运行期生成
+app/crates/shell/gen/schemas/

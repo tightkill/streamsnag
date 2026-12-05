@@ -1,0 +1,55 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: macOS arm64 (.app)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/web/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      # build-tauri.sh 需要 `cargo tauri`；rust-cache 会缓存该二进制，首次约 5-8 分钟
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version '^2' --locked
+
+      # 复用本地脚本：前端构建 → daemon release → sidecar → 图标 → tauri build → ad-hoc 签名
+      - name: Build .app
+        run: ./app/scripts/build-tauri.sh
+
+      - name: Zip bundle
+        run: |
+          cd app/dist-tauri
+          zip -r -y ../../StreamSnag-macos-arm64.zip 拾流.app
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamSnag-macos-arm64
+          path: StreamSnag-macos-arm64.zip
+
+      - name: Create release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: StreamSnag-macos-arm64.zip

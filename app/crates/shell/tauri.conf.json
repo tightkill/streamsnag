@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "拾流",
+  "version": "0.1.0",
+  "identifier": "com.streamsnag.desktop",
+  "build": {
+    "frontendDist": "loading"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    },
+    "withGlobalTauri": false
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["streamsnag", "nm3u8dl"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["icons/icon.icns"],
+    "externalBin": ["binaries/nm3u8dl-daemon"],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

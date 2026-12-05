@@ -1,0 +1,134 @@
+use serde::{Deserialize, Serialize};
+
+/// 一条可下载的轨道，字段来自内核写出的 meta.json。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamDto {
+    /// 稳定标识：优先用内核 GroupId，HLS 视频没有 GroupId 时用 `bw{带宽}`。
+    pub id: String,
+    /// video | audio | subtitle
+    pub media_type: String,
+    pub group_id: Option<String>,
+    pub resolution: Option<String>,
+    pub bandwidth: Option<u64>,
+    pub codecs: Option<String>,
+    pub frame_rate: Option<f64>,
+    pub language: Option<String>,
+    pub name: Option<String>,
+    pub channels: Option<String>,
+    pub role: Option<String>,
+    pub url: String,
+    pub segments_count: Option<u64>,
+    /// 回传给内核的 `-sv/-sa/-ss` 表达式（不含前导参数名）。
+    pub selector: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResponse {
+    pub probe_id: String,
+    pub url: String,
+    pub save_name: String,
+    pub work_dir: String,
+    pub is_live: bool,
+    pub total_streams: usize,
+    pub streams: Vec<StreamDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    pub at: u64,
+    pub level: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    pub id: String,
+    pub url: String,
+    pub save_name: String,
+    pub save_dir: String,
+    pub work_dir: String,
+    pub state: String,
+    pub created_at: u64,
+    pub finished_at: Option<u64>,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+    pub bytes: u64,
+    pub total_bytes: u64,
+    pub speed: f64,
+    pub eta: Option<u64>,
+    pub percent: f64,
+    pub outputs: Vec<String>,
+    /// 本次任务实际使用的代理，例如「跟随系统代理」「直连」「http://127.0.0.1:7890」
+    pub proxy: String,
+    /// 排队位置（1 起，仅 queued 状态有值）
+    pub queue_position: Option<usize>,
+    /// 本任务使用的下载线程数
+    pub threads: u32,
+    /// 是否允许「继续下载」：中断/失败/已取消，且留有完整命令行。
+    pub can_resume: bool,
+    pub logs: Vec<LogLine>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeReq {
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub save_name: Option<String>,
+    /// 一次性代理覆盖：rule / system / direct / 代理地址；只作用于本次解析
+    #[serde(default)]
+    pub proxy: Option<String>,
+    /// 拖拽本地播放列表：文件文本内容（与 url 二选一；有值时忽略 url）。
+    /// daemon 落盘成 local-input.m3u8/.mpd 后按本地文件路径交给内核解析。
+    #[serde(default)]
+    pub local_content: Option<String>,
+    /// 本地文件名（决定扩展名与默认 saveName）
+    #[serde(default)]
+    pub local_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateJobReq {
+    pub url: String,
+    #[serde(default)]
+    pub probe_id: Option<String>,
+    pub save_dir: String,
+    #[serde(default)]
+    pub save_name: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub video: Vec<String>,
+    #[serde(default)]
+    pub audio: Vec<String>,
+    #[serde(default)]
+    pub subtitle: Vec<String>,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub max_speed: Option<String>,
+    #[serde(default)]
+    pub mux_to_mp4: Option<bool>,
+    /// mp4 | mkv | none；缺省取 settings.merge.muxFormat
+    #[serde(default)]
+    pub mux_format: Option<String>,
+    #[serde(default)]
+    pub del_after_done: Option<bool>,
+    /// 任务级代理覆盖：缺省/rule 跟随规则，system 强制系统代理，direct 强制直连，其余视为代理地址
+    #[serde(default)]
+    pub proxy: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsQuery {
+    #[serde(default)]
+    pub path: Option<String>,
+}

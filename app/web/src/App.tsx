@@ -1,0 +1,417 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { api } from './api'
+import { useEvents } from './useEvents'
+import type {
+  Health,
+  JobView,
+  OnboardingStatus,
+  ServerEvent,
+  Settings,
+  SystemInfo,
+} from './types'
+import { Sidebar } from './components/Sidebar'
+import { TasksView } from './views/TasksView'
+import { SettingsView } from './views/SettingsView'
+import { NewTaskForm } from './views/NewTaskForm'
+import { OnboardingView } from './views/OnboardingView'
+import { Modal } from './components/Modal'
+
+type View = 'tasks' | 'settings'
+
+/** 打开新建弹窗时携带的预填内容：深链带来的 URL 或拖入的本地播放列表 */
+interface NewTaskSeed {
+  url?: string
+  file?: { name: string; content: string }
+}
+
+/** 支持的本地播放列表扩展名 */
+const PLAYLIST_EXT = /\.(m3u8|m3u|mpd)$/i
+
+export default function App() {
+  const [view, setView] = useState<View>('tasks')
+  const [newOpen, setNewOpen] = useState(false)
+  const [newSeed, setNewSeed] = useState<NewTaskSeed | null>(null)
+  const [jobs, setJobs] = useState<JobView[]>([])
+  const [health, setHealth] = useState<Health | null>(null)
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [system, setSystem] = useState<SystemInfo | null>(null)
+  const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null)
+  const [onboardingOpen, setOnboardingOpen] = useState(false)
+  const onboardingChecked = useRef(false)
+  // 内核 / ffmpeg 的更新进度（来自 transfer 事件）
+  const [transfer, setTransfer] = useState<{
+    scope: 'ffmpeg' | 'kernel'
+    stage: string
+    percent: number
+    message?: string
+  } | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [toast, setToast] = useState('')
+  // daemon 在线状态：由 /api/health 轮询驱动，侧边栏指示灯与设置页「服务」共用
+  const [daemonOnline, setDaemonOnline] = useState(true)
+  const toastTimer = useRef<number | undefined>(undefined)
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg)
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(''), 2600)
+  }, [])
+
+  const loadJobs = useCallback(async () => {
+    setLoading(true)
+    try {
+      const { jobs } = await api.listJobs()
+      setJobs(jobs)
+    } catch {
+      /* 守护进程未就绪时忽略 */
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const loadSystem = useCallback(() => {
+    api.system().then(setSystem).catch(() => {})
+  }, [])
+
+  const loadHealth = useCallback(() => {
+    api
+      .health()
+      .then((h) => {
+        setHealth(h)
+        setDaemonOnline(true)
+      })
+      .catch(() => setDaemonOnline(false))
+  }, [])
+
+  // 每 5 秒探活一次 daemon（仅本机请求，开销可忽略）：
+  // 掉线时侧边栏指示灯变红、设置页「服务」给出提示。
+  useEffect(() => {
+    const timer = window.setInterval(loadHealth, 5000)
+    return () => window.clearInterval(timer)
+  }, [loadHealth])
+
+  const refreshSettings = useCallback(async () => {
+    try {
+      const r = await api.settings()
+      setSettings(r.settings)
+      return r.settings
+    } catch {
+      return null
+    }
+  }, [])
+
+  const loadOnboarding = useCallback(async () => {
+    try {
+      const r = await api.onboarding()
+      setOnboarding(r)
+      return r
+    } catch {
+      return null
+    }
+  }, [])
+
+  useEffect(() => {
+    api.health().then(setHealth).catch(() => setHealth(null))
+    void refreshSettings()
+    loadJobs()
+    loadSystem()
+  }, [loadJobs, loadSystem, refreshSettings])
+
+  // 等 settings 到位再决定是否弹引导：引导里会直接改 settings 并保存。
+  useEffect(() => {
+    if (!settings || onboardingChecked.current) return
+    onboardingChecked.current = true
+    void loadOnboarding().then((r) => {
+      if (r && !r.dismissed) setOnboardingOpen(true)
+    })
+  }, [settings, loadOnboarding])
+
+  useEffect(() => {
+    if (view === 'settings') loadSystem()
+  }, [view, loadSystem])
+
+  // Tauri 原生菜单/托盘通过 eval 调这个钩子（浏览器与薄启动器里不存在，无副作用）。
+  useEffect(() => {
+    const w = window as unknown as {
+      __nm3Menu?: (action: string) => void
+      __nm3DeepLink?: (url: string) => void
+    }
+    w.__nm3Menu = (action: string) => {
+      if (action === 'new') {
+        setNewSeed(null)
+        setNewOpen(true)
+      } else if (action === 'settings') setView('settings')
+    }
+    // P2.3 Deep link：nm3u8dl://open?url=… 由壳 eval 进来，打开弹窗并预填
+    w.__nm3DeepLink = (url: string) => {
+      setView('tasks')
+      setNewSeed({ url })
+      setNewOpen(true)
+    }
+    return () => {
+      delete w.__nm3Menu
+      delete w.__nm3DeepLink
+    }
+  }, [])
+
+  // 拖拽本地播放列表文件（.m3u8/.m3u/.mpd）进窗口：读出内容交给解析。
+  // Tauri 壳已 disable Tauri 层的拖拽接管，HTML5 drop 事件能到达这里；
+  // WKWebView 的 File 对象拿不到绝对路径，所以走内容（localContent）链路。
+  const onDropFile = useCallback(
+    async (e: DragEvent) => {
+      e.preventDefault()
+      const files = Array.from(e.dataTransfer.files || [])
+      if (!files.length) return
+      const playlist = files.find((f) => PLAYLIST_EXT.test(f.name))
+      if (!playlist) {
+        notify('只支持拖入 .m3u8 / .mpd 播放列表文件')
+        return
+      }
+      try {
+        const content = await playlist.text()
+        setView('tasks')
+        setNewSeed({ file: { name: playlist.name, content } })
+        setNewOpen(true)
+      } catch {
+        notify('读取文件失败')
+      }
+    },
+    [notify],
+  )
+
+  useEvents(
+    (e: ServerEvent) => {
+      if (e.type === 'job.progress') {
+        setJobs((list) =>
+          list.map((j) =>
+            j.id === e.jobId
+              ? {
+                  ...j,
+                  state: e.state,
+                  bytes: e.bytes,
+                  totalBytes: e.totalBytes,
+                  speed: e.speed,
+                  eta: e.eta,
+                  percent: e.percent,
+                }
+              : j,
+          ),
+        )
+      } else if (e.type === 'job.state') {
+        setJobs((list) => list.map((j) => (j.id === e.jobId ? { ...j, state: e.state } : j)))
+      } else if (e.type === 'job.done') {
+        loadJobs()
+        loadSystem()
+      } else if (e.type === 'transfer') {
+        setTransfer({
+          scope: e.scope,
+          stage: e.stage,
+          percent: e.percent ?? 0,
+          message: e.message,
+        })
+        if (e.stage === 'done' || e.stage === 'failed') {
+          loadSystem()
+          loadHealth()
+          if (onboardingOpen) void loadOnboarding()
+        }
+      } else if (e.type === 'logs.cleared') {
+        loadJobs()
+      } else if (e.type === 'queue') {
+        loadJobs()
+      } else if (e.type === 'job.log') {
+        setJobs((list) =>
+          list.map((j) =>
+            j.id === e.jobId
+              ? {
+                  ...j,
+                  logs: [...j.logs, { at: Date.now(), level: e.level, text: e.text }].slice(-300),
+                }
+              : j,
+          ),
+        )
+      }
+    },
+    loadJobs,
+  )
+
+  const onCancel = async (id: string) => {
+    try {
+      await api.cancelJob(id)
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const onResume = async (id: string, muxFormat?: string) => {
+    try {
+      await api.resumeJob(id, muxFormat)
+      notify(muxFormat ? `已用 ${muxFormat.toUpperCase()} 继续下载` : '已继续下载')
+      await loadJobs()
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const onDelete = async (id: string) => {
+    try {
+      await api.deleteJob(id)
+      await loadJobs()
+      loadSystem()
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const onReveal = async (id: string) => {
+    try {
+      await api.revealJob(id)
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const onClearLogs = async (id: string) => {
+    try {
+      const r = await api.clearJobLogs(id)
+      await loadJobs()
+      notify(r.linesCleared > 0 ? `已清空 ${r.linesCleared} 条日志` : '该任务没有日志')
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const onSaveSettings = async (next: Settings) => {
+    const r = await api.saveSettings(next)
+    setSettings(r.settings)
+    loadSystem()
+    api.health().then(setHealth).catch(() => {})
+  }
+
+  const onOnboardingChanged = () => {
+    void loadOnboarding()
+    void refreshSettings()
+    loadHealth()
+  }
+
+  const onOnboardingDismissed = () => {
+    setOnboardingOpen(false)
+    onOnboardingChanged()
+  }
+
+  const rerunOnboarding = async () => {
+    try {
+      await api.setOnboarding('reset')
+      await refreshSettings() // 防止旧的 completed 状态被下一次保存带回
+      const r = await loadOnboarding()
+      if (r) setOnboardingOpen(true)
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const activeCount = useMemo(
+    () =>
+      jobs.filter((j) =>
+        ['queued', 'preparing', 'downloading', 'merging', 'muxing', 'canceling'].includes(j.state),
+      ).length,
+    [jobs],
+  )
+
+  return (
+    <div
+      className="shell"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => void onDropFile(e)}
+    >
+      <Sidebar
+        view={view}
+        onNavigate={setView}
+        taskCount={jobs.length}
+        activeCount={activeCount}
+        daemonOnline={daemonOnline}
+        onNewTask={() => {
+          setNewSeed(null)
+          setNewOpen(true)
+        }}
+        kernelVersion={health?.kernel.version}
+        version={health?.version || '0.1.0'}
+      />
+
+      <main className="main">
+        {view === 'tasks' && (
+          <TasksView
+            jobs={jobs}
+            loading={loading}
+            onNew={() => {
+              setNewSeed(null)
+              setNewOpen(true)
+            }}
+            onRefresh={loadJobs}
+            onCancel={onCancel}
+            onResume={onResume}
+            onDelete={onDelete}
+            onReveal={onReveal}
+            onClearLogs={onClearLogs}
+          />
+        )}
+
+        {view === 'settings' &&
+          (settings ? (
+            <SettingsView
+              settings={settings}
+              health={health}
+              system={system}
+              daemonOnline={daemonOnline}
+              onSave={onSaveSettings}
+              onReloadSystem={loadSystem}
+              onReloadHealth={loadHealth}
+              onRerunOnboarding={() => void rerunOnboarding()}
+              transfer={transfer}
+              toast={notify}
+            />
+          ) : (
+            <div className="empty">读取设置中…</div>
+          ))}
+      </main>
+
+      {onboardingOpen && settings && onboarding && (
+        <OnboardingView
+          status={onboarding}
+          settings={settings}
+          health={health}
+          transfer={transfer}
+          onSaveSettings={onSaveSettings}
+          onChanged={onOnboardingChanged}
+          onDismiss={onOnboardingDismissed}
+          toast={notify}
+        />
+      )}
+
+      {newOpen && (
+        <Modal
+          title="新建任务"
+          onClose={() => {
+            setNewOpen(false)
+            setNewSeed(null)
+          }}
+          wide
+        >
+          <NewTaskForm
+            settings={settings}
+            toast={notify}
+            initialUrl={newSeed?.url}
+            localFile={newSeed?.file}
+            onCreated={() => {
+              setNewOpen(false)
+              setNewSeed(null)
+              setView('tasks')
+              loadJobs()
+            }}
+          />
+        </Modal>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  )
+}
