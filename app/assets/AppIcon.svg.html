@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; }
+</style>
+</head>
+<body>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#4FD4E8"/>
+      <stop offset="0.5" stop-color="#3B8DF6"/>
+      <stop offset="1" stop-color="#5B5BE9"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+
+  <!-- 底座 squircle（macOS 图标栅格 824/1024，透明外边距） -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+
+  <g clip-path="url(#squircle)">
+    <!-- 顶部玻璃高光 -->
+    <rect x="100" y="100" width="824" height="480" fill="url(#shine)"/>
+
+    <!-- 箭头：粗圆笔画，向下 -->
+    <g stroke="#ffffff" stroke-width="70" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <line x1="512" y1="270" x2="512" y2="580"/>
+      <polyline points="398,470 512,588 626,470"/>
+    </g>
+
+    <!-- 三道流：箭头汇入的水流 -->
+    <g stroke="#ffffff" fill="none" stroke-linecap="round">
+      <path d="M 236 726 Q 312 668 388 726 T 540 726 T 692 726 T 844 726" stroke-width="34" opacity="0.95"/>
+      <path d="M 276 800 Q 352 746 428 800 T 580 800 T 732 800" stroke-width="30" opacity="0.62"/>
+      <path d="M 320 868 Q 392 820 464 868 T 608 868 T 752 868" stroke-width="26" opacity="0.35"/>
+    </g>
+  </g>
+</svg>
+</body>
+</html>
