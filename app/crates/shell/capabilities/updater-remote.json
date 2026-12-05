@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "updater-remote",
+  "description": "前端页面来自 daemon 的 http://127.0.0.1:<随机端口>（外部 origin）。Tauri 2 的 capability 默认只授予本地上下文，远程上下文必须显式声明，否则 updater / process 的 IPC 调用会被静默拒绝。",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
+  },
+  "permissions": ["updater:default", "process:allow-restart"]
+}

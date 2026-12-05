@@ -18,10 +18,17 @@
       "desktop": {
         "schemes": ["streamsnag", "nm3u8dl"]
       }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGODBDQzAyQjAzQzBBNjAKUldSZ0NqeXdBc3lBejZSODg5V2hNcHVCWkRFV1gzR1JxNzBUckNxeTJqYkJUbTJ3WlF3WDVhVVEK",
+      "endpoints": [
+        "https://github.com/tightkill/streamsnag/releases/latest/download/latest.json"
+      ]
     }
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["app"],
     "icon": ["icons/icon.icns"],
     "externalBin": ["binaries/nm3u8dl-daemon"],

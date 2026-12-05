@@ -33,23 +33,63 @@ jobs:
       - name: Install tauri-cli
         run: cargo install tauri-cli --version '^2' --locked
 
-      # 复用本地脚本：前端构建 → daemon release → sidecar → 图标 → tauri build → ad-hoc 签名
+      # tag 触发时以 tag 为唯一版本源：APP_VERSION（去掉 v 前缀）由 build-tauri.sh
+      # 写进 tauri.conf.json（--config 内联 patch）与 workspace Cargo.toml
+      - name: Derive version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: echo "APP_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      # 复用本地脚本：前端构建 → daemon release → sidecar → 图标 → tauri build → 签名
+      # 注入 updater 签名私钥（GitHub Secrets）；未配置时脚本自动降级为普通构建。
+      #
+      # ── Developer ID + 公证预留接入点（后续独立任务）────────────────────────
+      # 将来在 GitHub Secrets 配置以下变量后，无需改 workflow 结构：
+      #   APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD  → 导入分发证书（需要先加
+      #     一个 import 证书到 keychain 的 step，再在此处传给 build-tauri.sh）
+      #   APPLE_SIGNING_IDENTITY（如 "Developer ID Application: ..."）
+      #     → build-tauri.sh 检测到后自动跳过 ad-hoc 重签，保留真签名
+      #   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID
+      #     → 构建后追加公证步骤：xcrun notarytool submit <zip> ... --wait
+      #       && xcrun stapler staple <app>
+      # ──────────────────────────────────────────────────────────────────────
       - name: Build .app
         run: ./app/scripts/build-tauri.sh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APP_VERSION: ${{ env.APP_VERSION }}
 
       - name: Zip bundle
         run: |
           cd app/dist-tauri
           zip -r -y ../../StreamSnag-macos-arm64.zip 拾流.app
 
+      # tag 触发：从 tauri 产物目录收集 .app.tar.gz + .sig，生成 latest.json
+      - name: Generate latest.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          node app/scripts/gen-latest-json.mjs \
+            --artifact-dir app/target/aarch64-apple-darwin/release/bundle/macos \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" \
+            --tag "${{ github.ref_name }}" \
+            --notes "拾流 ${{ github.ref_name }}。详见 Release 页说明。" \
+            --out dist/latest.json
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: StreamSnag-macos-arm64
-          path: StreamSnag-macos-arm64.zip
+          path: |
+            StreamSnag-macos-arm64.zip
+            dist/latest.json
 
+      # Release assets：人手下载 zip + updater 产物 tar.gz/.sig + latest.json
       - name: Create release (on tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: StreamSnag-macos-arm64.zip
+          files: |
+            StreamSnag-macos-arm64.zip
+            app/target/aarch64-apple-darwin/release/bundle/macos/拾流.app.tar.gz
+            app/target/aarch64-apple-darwin/release/bundle/macos/拾流.app.tar.gz.sig
+            dist/latest.json

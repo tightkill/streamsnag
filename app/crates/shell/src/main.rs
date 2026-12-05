@@ -11,14 +11,22 @@ use tauri::{Manager, RunEvent, WindowEvent};
 fn main() {
     // 调试钩子：NM3U8DL_SHELL_NO_SINGLE=1 跳过单实例锁（允许带一个测试实例
     // 与正式实例并存）；NM3U8DL_SHELL_SELFTEST=pick 页面加载完后自动发出一次
-    // 选目录信号（验证 fetch → protocol → 原生面板全链路，不依赖手点 UI）。
+    // 选目录信号（验证 fetch → protocol → 原生面板全链路，不依赖手点 UI）；
+    // NM3U8DL_SHELL_SELFTEST=update 则驱动前端自动走「检查→下载→安装→重启」
+    // 更新全链路（配合 NM3_UPDATE_ENDPOINT 指向本地静态服务器做端到端联调）。
     let no_single = std::env::var("NM3U8DL_SHELL_NO_SINGLE").as_deref() == Ok("1");
     let selftest_pick = std::env::var("NM3U8DL_SHELL_SELFTEST").as_deref() == Ok("pick");
+    let selftest_update = std::env::var("NM3U8DL_SHELL_SELFTEST").as_deref() == Ok("update");
 
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_deep_link::init());
+        .plugin(tauri_plugin_deep_link::init())
+        // 应用内自动更新：检测/下载/安装逻辑全在前端 JS API，壳只负责注册插件。
+        // 安装完成后由前端调 relaunch（plugin-process），壳的 RunEvent::Exit
+        // 会正常回收 daemon，重启后任务记录完整、interrupted 任务可续传。
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
     if !no_single {
         builder = builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -90,6 +98,13 @@ fn main() {
                             .disable_drag_drop_handler()
                             // P2.1：拦截前端发出的 nm3u8dl-shell://pick 信号 → 弹原生目录面板。
                             .on_navigation(move |u| pickdir::intercept(&nav_handle, u))
+                            // 自测标记要在页面脚本运行前就位（on_page_load 的 eval 晚于
+                            // React 首挂载，effect 会错过它），所以走 initialization_script。
+                            .initialization_script(if selftest_update {
+                                "window.__nm3Selftest = 'update';".to_string()
+                            } else {
+                                String::new()
+                            })
                             // 页面加载完注入 shell 标记 + 消费冷启动深链。
                             .on_page_load(move |webview, payload| {
                                 if matches!(

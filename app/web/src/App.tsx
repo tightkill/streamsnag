@@ -15,6 +15,7 @@ import { SettingsView } from './views/SettingsView'
 import { NewTaskForm } from './views/NewTaskForm'
 import { OnboardingView } from './views/OnboardingView'
 import { Modal } from './components/Modal'
+import { inShell, relaunchApp, useUpdater } from './updater'
 
 type View = 'tasks' | 'settings'
 
@@ -49,6 +50,10 @@ export default function App() {
   const [toast, setToast] = useState('')
   // daemon 在线状态：由 /api/health 轮询驱动，侧边栏指示灯与设置页「服务」共用
   const [daemonOnline, setDaemonOnline] = useState(true)
+  // 应用内自动更新：单一状态机，启动静默检查与设置页「应用更新」共用
+  const updater = useUpdater()
+  const [restartOpen, setRestartOpen] = useState(false)
+  const silentChecked = useRef(false)
   const toastTimer = useRef<number | undefined>(undefined)
 
   const notify = useCallback((msg: string) => {
@@ -116,6 +121,55 @@ export default function App() {
     loadJobs()
     loadSystem()
   }, [loadJobs, loadSystem, refreshSettings])
+
+  // 启动静默检查更新（仅壳内、仅一次、仅 autoCheck 开启时）：
+  // 延迟 ~5s 等网络与 daemon 就绪；有新版本才轻提示，失败与"已是最新"都不打扰。
+  useEffect(() => {
+    if (!inShell() || silentChecked.current || !settings) return
+    if (settings.updater?.autoCheck === false) return
+    silentChecked.current = true
+    const timer = window.setTimeout(() => {
+      updater
+        .check(true)
+        .then((info) => {
+          if (info) notify(`发现新版本 v${info.version}，可在 设置 → 服务 中更新`)
+        })
+        .catch(() => {})
+    }, 5000)
+    return () => window.clearTimeout(timer)
+  }, [settings, updater, notify])
+
+  // 安装完成后弹「重启应用以完成更新」Modal（App 级，任何页面都能看到）
+  useEffect(() => {
+    if (updater.state.phase === 'ready') setRestartOpen(true)
+  }, [updater.state.phase])
+
+  // 端到端自测通道：NM3U8DL_SHELL_SELFTEST=update 时壳会注入 window.__nm3Selftest，
+  // 自动走「检查 → 下载安装 → relaunch」全链路（配合 NM3_UPDATE_ENDPOINT 本地联调）。
+  const selftestRan = useRef(false)
+  useEffect(() => {
+    const w = window as unknown as { __nm3Selftest?: string }
+    if (w.__nm3Selftest !== 'update' || selftestRan.current) return
+    selftestRan.current = true
+    console.info('[selftest] update 全链路自测开始')
+    const timer = window.setTimeout(() => {
+      updater
+        .check()
+        .then((info) => {
+          if (!info) {
+            console.info('[selftest] 已是最新，无需更新')
+            return
+          }
+          console.info(`[selftest] 发现 ${info.version}，开始下载安装`)
+          return updater.install().then(() => {
+            console.info('[selftest] 安装完成，2s 后自动重启')
+            window.setTimeout(() => void relaunchApp(), 2000)
+          })
+        })
+        .catch((e) => console.error('[selftest] 更新失败:', e))
+    }, 8000)
+    return () => window.clearTimeout(timer)
+  }, [updater])
 
   // 等 settings 到位再决定是否弹引导：引导里会直接改 settings 并保存。
   useEffect(() => {
@@ -368,6 +422,7 @@ export default function App() {
               onRerunOnboarding={() => void rerunOnboarding()}
               transfer={transfer}
               toast={notify}
+              updater={updater}
             />
           ) : (
             <div className="empty">读取设置中…</div>
@@ -408,6 +463,36 @@ export default function App() {
               loadJobs()
             }}
           />
+        </Modal>
+      )}
+
+      {restartOpen && updater.state.phase === 'ready' && (
+        <Modal
+          title="重启应用以完成更新"
+          onClose={() => setRestartOpen(false)}
+          footer={
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn ghost" onClick={() => setRestartOpen(false)}>
+                稍后
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => {
+                  setRestartOpen(false)
+                  void relaunchApp()
+                }}
+              >
+                立即重启
+              </button>
+            </div>
+          }
+        >
+          <p>
+            新版本 <strong>v{updater.state.info.version}</strong> 已安装完成，重启后生效。
+          </p>
+          <p className="muted small">
+            重启会中断正在进行的下载任务，进度保留、重启后可续传。
+          </p>
         </Modal>
       )}
 

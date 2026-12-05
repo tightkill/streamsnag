@@ -145,6 +145,21 @@ impl OnboardingState {
     }
 }
 
+/// 应用自动更新偏好。daemon 只是替壳持久化这个开关：
+/// 检测/下载/安装全部由 Tauri 壳的 updater 插件完成。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdaterOptions {
+    /// 启动时静默检查新版本（默认开）
+    pub auto_check: bool,
+}
+
+impl Default for UpdaterOptions {
+    fn default() -> Self {
+        Self { auto_check: true }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -156,6 +171,7 @@ pub struct Settings {
     pub storage: StorageOptions,
     pub ffmpeg: FfmpegOptions,
     pub onboarding: OnboardingState,
+    pub updater: UpdaterOptions,
 }
 
 impl Default for Settings {
@@ -169,6 +185,7 @@ impl Default for Settings {
             storage: StorageOptions::default(),
             ffmpeg: FfmpegOptions::default(),
             onboarding: OnboardingState::default(),
+            updater: UpdaterOptions::default(),
         }
     }
 }

@@ -11,6 +11,7 @@
 - **代理分流**：按域名规则分流（`direct` / `system` / `http(s)` / `socks5`），兜底模式 + 一次性任务级覆盖，解析与下载走同一出口
 - **混流**：mp4 / mkv / 不混流可选；「退出码 0 但无产物」判定为失败，失败任务可换格式继续
 - **原生外壳**（Tauri 2）：原生窗口、托盘、菜单栏（⌘N / ⌘,）、关窗后台下载、系统通知、原生目录选择、deep link（`streamsnag://open?url=…`）、剪贴板预填
+- **应用内自动更新**：启动静默检查（可关）+ 设置页手动检查，后台下载带进度与速度，minisign 校验后替换 .app 并提示重启；不可用时降级为「前往下载页」外链
 - **首次引导**：内核与 ffmpeg 一键安装（多下载源、sha256 校验、架构体检）
 
 ## 架构
@@ -74,15 +75,39 @@ NM3U8DL_DAEMON=http://127.0.0.1:<daemon端口> npm run dev   # /api 自动代理
 ```bash
 cd app
 ./scripts/build-tauri.sh      # 产出 dist-tauri/拾流.app（arm64，ad-hoc 签名）
+
+# 需要 updater 更新产物（.app.tar.gz + .sig）时，先加载签名私钥（不入库）：
+set -a; source ~/.tauri/streamsnag.env; set +a   # 内容见下方「更新签名私钥」
+./scripts/build-tauri.sh
 ```
 
 脚本流程：构建前端 → daemon release → sidecar 就位 → 生成图标 → `cargo tauri build` → ad-hoc 签名。
 `.app` 不预装内核与 ffmpeg，首次引导下载到数据目录。
+本地联调更新链路可用 `NM3_UPDATE_ENDPOINT=http://127.0.0.1:8931/latest.json` 临时覆盖更新端点。
 
 ### CI 自动构建
 
 GitHub Actions（`.github/workflows/build.yml`）在 push / PR 时自动构建 macOS arm64 `.app` 并上传 artifact；
-推送 `v*` 标签时自动创建 Release 并附安装包。
+推送 `v*` 标签时自动创建 Release 并附 4 个 assets：
+
+| Asset | 用途 |
+|---|---|
+| `StreamSnag-macos-arm64.zip` | 人手下载安装 |
+| `拾流.app.tar.gz` | 应用内 updater 自动下载 |
+| `拾流.app.tar.gz.sig` | minisign 签名 |
+| `latest.json` | updater 版本清单（endpoints 指向它） |
+
+tag 以外的普通构建没有签名私钥时自动降级为普通构建（不产出更新包，行为与从前一致）。
+
+### 更新签名私钥
+
+应用内自动更新用 minisign 私钥签更新包（`cargo tauri signer generate -w ~/.tauri/streamsnag.key` 生成）：
+
+- **私钥绝不入库**：存在 `~/.tauri/streamsnag.key`（仓库外）；CI 经 GitHub Secrets 注入
+  `TAURI_SIGNING_PRIVATE_KEY`（私钥文件内容）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（当前为空串）。
+- **丢失后果严重**：私钥或密码丢失后，所有已发布版本都无法再收到应用内更新（签名校验不过），
+  用户只能手动重新下载安装。请把 `~/.tauri/streamsnag.key` 备份到安全的密码管理器 / 离线存储。
+- 公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey` 里（公开无妨，换私钥必须同步换公钥并重新发布）。
 
 ## 使用要点
 
@@ -98,7 +123,9 @@ GitHub Actions（`.github/workflows/build.yml`）在 push / PR 时自动构建 m
 
 ## Roadmap
 
-- 自动更新（tauri-plugin-updater，需 Developer ID 签名 + 公证）
+- 自动更新已落地（tauri-plugin-updater）；ad-hoc 签名下如安装环节被系统拦截，
+  会自动降级为「前往下载页」外链。Developer ID 签名 + 公证为后续独立任务，
+  CI 与 build-tauri.sh 已预留接入点（见 build.yml 注释块）
 - 局域网模式（绑 `0.0.0.0` + 强制 token）
 - DRM 流（`--key` / mp4decrypt）的 UI 与依赖管理
 

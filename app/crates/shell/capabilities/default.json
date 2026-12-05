@@ -3,5 +3,9 @@
   "identifier": "default",
   "description": "壳的最小权限：窗口本身由 Rust 驱动，前端页面来自 daemon 的 HTTP URL，不需要 IPC。",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "updater:default",
+    "process:allow-restart"
+  ]
 }

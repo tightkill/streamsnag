@@ -93,6 +93,12 @@ export interface OnboardingSettings {
   completedAt?: number | null
 }
 
+/** 应用自动更新偏好，由 daemon 代为持久化；老版本 settings.json 可能没有 */
+export interface UpdaterOptions {
+  /** 启动时静默检查新版本（默认开） */
+  autoCheck: boolean
+}
+
 export interface Settings {
   proxy: ProxySettings
   rules: ProxyRule[]
@@ -103,6 +109,8 @@ export interface Settings {
   ffmpeg: FfmpegOptions
   /** 老版本 settings.json 可能没有这个字段 */
   onboarding?: OnboardingSettings
+  /** 老版本 settings.json 可能没有这个字段 */
+  updater?: UpdaterOptions
 }
 
 export interface SaveDirStatus {

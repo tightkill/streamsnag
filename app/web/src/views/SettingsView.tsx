@@ -10,6 +10,7 @@ import type {
   SystemInfo,
 } from '../types'
 import { DirPicker } from '../components/DirPicker'
+import { RELEASES_PAGE_URL, inShell, type Updater } from '../updater'
 
 type Section = 'service' | 'download' | 'network' | 'merge' | 'storage' | 'kernel'
 
@@ -72,6 +73,8 @@ interface Props {
   onRerunOnboarding?: () => void
   transfer?: TransferState | null
   toast: (msg: string) => void
+  /** 应用内自动更新状态机（App 持有，浏览器形态下 UI 整块隐藏） */
+  updater: Updater
 }
 
 export function SettingsView({
@@ -85,6 +88,7 @@ export function SettingsView({
   onRerunOnboarding,
   transfer,
   toast,
+  updater,
 }: Props) {
   const [section, setSection] = useState<Section>('service')
   const [draft, setDraft] = useState<Settings>(settings)
@@ -105,6 +109,18 @@ export function SettingsView({
       toast((e as Error).message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** 自动检查开关：切换即存（和 ffmpeg 下载源一样的即时保存策略） */
+  const toggleAutoCheck = async (v: boolean) => {
+    const next = { ...draft, updater: { autoCheck: v } }
+    patch({ updater: { autoCheck: v } })
+    try {
+      await onSave(next)
+      toast(v ? '已开启自动检查更新' : '已关闭自动检查更新')
+    } catch (e) {
+      toast((e as Error).message)
     }
   }
 
@@ -147,12 +163,24 @@ export function SettingsView({
 
         <div className="settings-body">
           {section === 'service' && (
-            <ServiceSection
-              health={health}
-              system={system}
-              online={daemonOnline}
-              toast={toast}
-            />
+            <>
+              <ServiceSection
+                health={health}
+                system={system}
+                online={daemonOnline}
+                toast={toast}
+              />
+              {inShell() && (
+                <AppUpdateCard
+                  health={health}
+                  online={daemonOnline}
+                  updater={updater}
+                  autoCheck={draft.updater?.autoCheck !== false}
+                  onToggleAutoCheck={toggleAutoCheck}
+                  toast={toast}
+                />
+              )}
+            </>
           )}
           {section === 'download' && (
             <DownloadSection draft={draft} patch={patch} onPickDir={() => setDirOpen(true)} />
@@ -292,6 +320,136 @@ function ServiceSection({
             : '仅桌面应用内可用；浏览器模式下请手动重启 daemon 进程'}
         </span>
       </div>
+    </section>
+  )
+}
+
+/* ---------------- 应用更新（仅 Tauri 壳内显示） ---------------- */
+
+function AppUpdateCard({
+  health,
+  online,
+  updater,
+  autoCheck,
+  onToggleAutoCheck,
+  toast,
+}: {
+  health?: Health | null
+  online: boolean
+  updater: Updater
+  autoCheck: boolean
+  onToggleAutoCheck: (v: boolean) => Promise<void>
+  toast: (msg: string) => void
+}) {
+  const st = updater.state
+  const busy =
+    st.phase === 'checking' || st.phase === 'downloading' || st.phase === 'ready'
+
+  return (
+    <section className="card" style={{ marginTop: 16 }}>
+      <h2>应用更新</h2>
+
+      <div className="kv">
+        <span>当前版本</span>
+        <div className="row" style={{ gap: 8 }}>
+          <code>{health?.version || '—'}</code>
+          {st.phase === 'idle' && st.upToDate && <span className="chip ok">已是最新</span>}
+          {st.phase === 'available' && <span className="chip warn">有新版本</span>}
+        </div>
+      </div>
+
+      <label className="radio-row" style={{ marginTop: 12 }}>
+        <input
+          type="checkbox"
+          checked={autoCheck}
+          onChange={(e) => void onToggleAutoCheck(e.target.checked)}
+        />
+        <span>
+          <strong>自动检查更新</strong>
+          <span className="muted small"> · 启动时后台检查一次，有新版本才轻提示</span>
+        </span>
+      </label>
+
+      <div className="row" style={{ marginTop: 14, gap: 10 }}>
+        <button
+          className="btn"
+          disabled={!online || busy}
+          onClick={() => {
+            updater
+              .check()
+              .then((info) => {
+                if (!info) toast('已是最新版本')
+              })
+              .catch((e) => toast(`检查更新失败：${(e as Error).message}`))
+          }}
+        >
+          {st.phase === 'checking' ? '检查中…' : '检查更新'}
+        </button>
+        <a className="link small" href={RELEASES_PAGE_URL} target="_blank" rel="noreferrer">
+          前往下载页
+        </a>
+        {!online && <span className="faint small">daemon 离线，暂不可操作</span>}
+      </div>
+
+      {st.phase === 'available' && (
+        <div style={{ marginTop: 12 }}>
+          <p className="notice">
+            发现新版本 <strong>v{st.info.version}</strong>（当前 v{st.info.currentVersion}）
+          </p>
+          {st.info.notes && (
+            <div className="muted small" style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>
+              {st.info.notes}
+            </div>
+          )}
+          <div className="row" style={{ marginTop: 10, gap: 8 }}>
+            <button
+              className="btn primary"
+              disabled={!online}
+              onClick={() => void updater.install().catch((e) => toast(`安装失败：${(e as Error).message}`))}
+            >
+              下载并安装
+            </button>
+            <span className="faint small">下载完成后会提示重启应用</span>
+          </div>
+        </div>
+      )}
+
+      {st.phase === 'downloading' && (
+        <div className="transfer" style={{ marginTop: 12 }}>
+          <div className={`bar${st.progress.percent < 0 ? ' indeterminate' : ''}`}>
+            {st.progress.percent >= 0 && <i style={{ width: `${st.progress.percent}%` }} />}
+          </div>
+          <span className="faint small">
+            {st.progress.percent >= 0
+              ? `${st.progress.percent.toFixed(0)}% · `
+              : ''}
+            {st.progress.downloaded > 0
+              ? `${humanBytes(st.progress.downloaded)}${st.progress.total ? ` / ${humanBytes(st.progress.total)}` : ''} · `
+              : ''}
+            {st.progress.speed > 0 ? `${humanBytes(st.progress.speed)}/s` : '下载中…'}
+          </span>
+        </div>
+      )}
+
+      {st.phase === 'ready' && (
+        <p className="notice ok" style={{ marginTop: 12 }}>
+          已更新到 v{st.info.version}，重启应用后生效。
+        </p>
+      )}
+
+      {st.phase === 'error' && (
+        <p className="notice" style={{ marginTop: 12 }}>
+          更新失败：{st.message}
+          <br />
+          <span className="muted small">
+            可稍后重试，或前往{' '}
+            <a className="link" href={RELEASES_PAGE_URL} target="_blank" rel="noreferrer">
+              下载页
+            </a>{' '}
+            手动获取最新版本。
+          </span>
+        </p>
+      )}
     </section>
   )
 }
