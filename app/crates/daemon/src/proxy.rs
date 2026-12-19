@@ -167,6 +167,8 @@ mod tests {
             storage: Default::default(),
             ffmpeg: Default::default(),
             onboarding: Default::default(),
+            updater: Default::default(),
+            advanced: Default::default(),
             rules: rules
                 .into_iter()
                 .map(|(p, x)| ProxyRule {

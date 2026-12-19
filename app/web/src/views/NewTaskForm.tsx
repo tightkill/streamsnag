@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
-import type { ProbeResponse, Settings } from '../types'
+import type { AdvancedOptions, PlayTrack, ProbeResponse, Settings } from '../types'
 import { DirPicker } from '../components/DirPicker'
 import { StreamPicker, defaultSelection, type Selection } from '../components/StreamPicker'
+import { StreamPlayerModal } from '../components/StreamPlayerModal'
+import { AdvancedFields } from '../components/AdvancedFields'
+import { advancedDiffCount, withAdvancedDefaults } from '../advanced'
+import { parseCurl } from '../curl'
 
 interface Props {
   settings?: Settings | null
@@ -42,6 +46,32 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
   const [muxFormat, setMuxFormat] = useState<string>('')
   const [error, setError] = useState('')
   const [starting, setStarting] = useState(false)
+  const [playing, setPlaying] = useState<{
+    url: string
+    title: string
+    tracks?: PlayTrack[]
+  } | null>(null)
+  const [playLoading, setPlayLoading] = useState(false)
+  const [advOpts, setAdvOpts] = useState<AdvancedOptions>(() =>
+    withAdvancedDefaults(settings?.advanced),
+  )
+  const [advTouched, setAdvTouched] = useState(false)
+  const [advOpen, setAdvOpen] = useState(false)
+
+  const baselineAdvanced = withAdvancedDefaults(settings?.advanced)
+  useEffect(() => {
+    if (!advTouched) setAdvOpts(withAdvancedDefaults(settings?.advanced))
+  }, [settings, advTouched])
+
+  const patchAdvanced = (p: Partial<AdvancedOptions>) => {
+    setAdvTouched(true)
+    setAdvOpts((prev) => ({ ...prev, ...p }))
+  }
+  const resetAdvanced = () => {
+    setAdvTouched(false)
+    setAdvOpts(baselineAdvanced)
+  }
+  const advChanged = advancedDiffCount(advOpts, baselineAdvanced)
 
   const manualHeaders = headersText.split('\n').map((s) => s.trim()).filter(Boolean)
   const headers = useBrowserUA
@@ -97,6 +127,22 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const applyCurl = (raw: string): boolean => {
+    const parsed = parseCurl(raw)
+    if (!parsed) {
+      setError('没有识别到 cURL 命令，请确认复制的是浏览器 Network 里的「Copy as cURL」')
+      return false
+    }
+    setUrl(parsed.url)
+    setHeadersText(parsed.headers.join('\n'))
+    setUseBrowserUA(false)
+    setAdvanced(parsed.headers.length > 0)
+    setProbe(null)
+    setError('')
+    toast(`已导入 cURL：链接 + ${parsed.headers.length} 条请求头`)
+    return true
+  }
+
   const pasteFromClipboard = async () => {
     try {
       const t = ((await navigator.clipboard.readText()) || '').trim()
@@ -110,9 +156,26 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
     }
   }
 
+  const pasteCurlFromClipboard = async () => {
+    try {
+      const t = (await navigator.clipboard.readText()) || ''
+      if (/^\s*curl(\s|$)/i.test(t)) {
+        applyCurl(t)
+      } else {
+        toast('剪贴板里不是 cURL 命令，请先在 Network 面板右键请求 → Copy as cURL')
+      }
+    } catch {
+      toast('无法读取剪贴板，请直接把 cURL 粘贴到链接输入框')
+    }
+  }
+
   const doProbe = async (overrideHeaders?: string[], local?: { name: string; content: string }) => {
     const target = url.trim()
     if (!local && !target) return
+    if (!local && /^\s*curl(\s|$)/i.test(target)) {
+      if (!applyCurl(target)) return
+      return
+    }
     if (probeProxy === '__custom' && !customProxy.trim()) {
       setError('请填写自定义代理地址，例如 http://127.0.0.1:7890')
       return
@@ -130,6 +193,8 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
       setProbe(res)
       setSelection(defaultSelection(res.streams))
       setFileName('')
+      // 解析成功后收起请求头编辑区，把空间让给轨道列表；请求头仍保留在状态里
+      setAdvanced(false)
       // 下载默认沿用本次解析的出口，避免「直连解析、代理下载」又 403；
       // 本地文件没有网络出口一说，直接强制直连。
       setProxyMode(local ? 'direct' : res.proxyOverride || 'rule')
@@ -139,6 +204,29 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
       setProbe(null)
     } finally {
       setProbing(false)
+    }
+  }
+
+  const startPlay = async () => {
+    if (!probe) return
+    setPlayLoading(true)
+    try {
+      const res = await api.createPlay({
+        probeId: probe.probeId,
+        video: selection.video,
+        audio: selection.audio,
+        subtitle: selection.subtitle,
+        proxy: proxyMode,
+      })
+      const v = probe.streams.find((s) => selection.video.includes(s.id))
+      const title = v?.resolution ? `${probe.saveName} · ${v.resolution}` : probe.saveName
+      setPlaying({ url: res.url, title, tracks: res.tracks })
+    } catch (e) {
+      const msg = (e as Error).message
+      toast(msg)
+      setError(msg)
+    } finally {
+      setPlayLoading(false)
     }
   }
 
@@ -164,13 +252,16 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
         audio: selection.audio,
         subtitle: selection.subtitle,
         proxy: proxyMode,
+        advanced: advOpts,
       })
       toast(`已加入队列：${res.saveName}`)
       setProbe(null)
       setUrl('')
       onCreated()
     } catch (e) {
-      setError((e as Error).message)
+      const msg = (e as Error).message
+      setError(msg)
+      toast(msg)
     } finally {
       setStarting(false)
     }
@@ -178,48 +269,91 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
 
   const selectedCount =
     selection.video.length + selection.audio.length + selection.subtitle.length
+  const playableCount = selection.video.length + selection.audio.length
   const probeOverride = probe?.proxyOverride?.trim() || ''
   // 自定义地址不在固定选项里，补一条，避免下载时又变回全局代理
   const customProbeProxy =
     probeOverride && !['rule', 'direct', 'system'].includes(probeOverride) ? probeOverride : ''
+  const hasAuth = manualHeaders.some((h) => /^(cookie|referer|authorization)\s*:/i.test(h))
+  const isDenied = !!error && /\b(403|401)\b/.test(error)
 
   return (
     <>
-      <div className="card">
-        <div className="row">
+      <section className="card probe-card">
+        <div className="card-head">
+          <div>
+            <h2>解析链接</h2>
+            <p className="muted small">
+              粘贴 m3u8 / mpd 地址；需要浏览器 Cookie 时，粘贴 cURL 可自动带入请求头
+            </p>
+          </div>
+        </div>
+
+        <div className="url-row">
           {localFile ? (
             <input className="grow" value={`本地播放列表：${localFile.name}`} disabled />
           ) : (
             <input
-              className="grow"
-              placeholder="粘贴 m3u8 / mpd 链接"
+              className="grow url-input"
+              placeholder="粘贴 m3u8 / mpd 链接，或直接粘贴浏览器 cURL"
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && doProbe()}
+              onChange={(e) => {
+                const v = e.target.value
+                if (/^\s*curl(\s|$)/i.test(v)) {
+                  applyCurl(v)
+                  return
+                }
+                setUrl(v)
+              }}
+              onPaste={(e) => {
+                const text = e.clipboardData.getData('text')
+                if (/^\s*curl(\s|$)/i.test(text)) {
+                  e.preventDefault()
+                  applyCurl(text)
+                }
+              }}
+              onKeyDown={(e) => e.key === 'Enter' && void doProbe()}
             />
           )}
           {localFile ? (
-            <span className="faint small">{probing ? '解析中…' : '已解析'}</span>
+            <span className="pill">{probing ? '解析中…' : '已解析'}</span>
           ) : (
             <button
-              className="btn primary"
-              onClick={() => doProbe()}
+              className="btn primary lg"
+              onClick={() => void doProbe()}
               disabled={probing || !url.trim()}
             >
               {probing ? '解析中…' : '解析'}
             </button>
           )}
         </div>
-        {!localFile && !url.trim() && (
-          <div className="row" style={{ marginTop: 4 }}>
-            <button className="link small" onClick={() => void pasteFromClipboard()}>
-              从剪贴板粘贴
+
+        {!localFile && (
+          <div className="url-tools">
+            {!url.trim() && (
+              <button className="btn ghost small" onClick={() => void pasteFromClipboard()}>
+                从剪贴板粘贴链接
+              </button>
+            )}
+            <button className="btn ghost small" onClick={() => void pasteCurlFromClipboard()}>
+              粘贴浏览器 cURL
             </button>
+            <button
+              className={`btn ghost small${advanced ? ' active' : ''}`}
+              onClick={() => setAdvanced((v) => !v)}
+            >
+              {advanced ? '收起请求头' : '手动填写 Cookie / Referer'}
+            </button>
+            {hasAuth && <span className="badge accent">已带鉴权请求头</span>}
+            {!hasAuth && manualHeaders.length > 0 && (
+              <span className="badge">已填 {manualHeaders.length} 条请求头</span>
+            )}
           </div>
         )}
+
         {!localFile && (
-          <div className="row wrap" style={{ marginTop: 8 }}>
-            <span className="faint small" style={{ minWidth: 56 }}>解析出口</span>
+          <div className="proxy-line">
+            <span className="field-label">解析出口</span>
             <select value={probeProxy} onChange={(e) => setProbeProxy(e.target.value)}>
               <option value="rule">跟随规则 · {globalProxyLabel}</option>
               <option value="direct">强制直连</option>
@@ -237,39 +371,38 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
             <span className="faint small">仅本次解析生效，不改设置</span>
           </div>
         )}
-        {/* 403/401 时下面已有「填写 Cookie / Referer」按钮，这里不再重复入口 */}
-        {!(error && /\b(403|401)\b/.test(error)) && (
-          <div className="row" style={{ marginTop: 8 }}>
-            <button className="link small" onClick={() => setAdvanced((v) => !v)}>
-              {advanced ? '收起请求头' : '需要 Cookie / Referer？'}
-            </button>
+
+        {advanced && (
+          <div className="advanced-box">
+            <label className="radio-row">
+              <input
+                type="checkbox"
+                checked={useBrowserUA}
+                onChange={(e) => setUseBrowserUA(e.target.checked)}
+              />
+              <span>
+                <strong>使用浏览器 UA</strong>
+                <span className="muted small"> · 站点按 UA 拦直链时勾上（会覆盖默认 UA）</span>
+              </span>
+            </label>
+            <textarea
+              className="headers-input"
+              rows={4}
+              placeholder={'每行一条，例如：\nCookie: a=b; c=d\nReferer: https://example.com/watch/123'}
+              value={headersText}
+              onChange={(e) => setHeadersText(e.target.value)}
+            />
+            <div className="hint">
+              浏览器登录态链接：在开发者工具 Network 面板右键目标请求 →
+              <strong> Copy as cURL</strong>，再点上方「粘贴浏览器 cURL」，会自动提取
+              Cookie、Referer、User-Agent 等请求头。
+            </div>
           </div>
         )}
-        {advanced && (
-          <label className="radio-row" style={{ marginTop: 8 }}>
-            <input
-              type="checkbox"
-              checked={useBrowserUA}
-              onChange={(e) => setUseBrowserUA(e.target.checked)}
-            />
-            <span>
-              <strong>使用浏览器 UA</strong>
-              <span className="muted small"> · 站点按 UA 拦直链时勾上（会覆盖默认 UA）</span>
-            </span>
-          </label>
-        )}
-        {advanced && (
-          <textarea
-            style={{ width: '100%', marginTop: 8, resize: 'vertical' }}
-            rows={3}
-            placeholder={'每行一条，例如：\nCookie: a=b\nReferer: https://example.com'}
-            value={headersText}
-            onChange={(e) => setHeadersText(e.target.value)}
-          />
-        )}
-        {error && <p className="error small" style={{ marginTop: 8 }}>{error}</p>}
-        {error && /\b(403|401)\b/.test(error) && (
-          <div className="row wrap" style={{ marginTop: 8, gap: 8 }}>
+
+        {error && <p className="error small probe-error">{error}</p>}
+        {isDenied && (
+          <div className="error-actions">
             <button
               className="btn small"
               onClick={async () => {
@@ -280,30 +413,41 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
             >
               用浏览器 UA 重试
             </button>
-            <button className="btn small" onClick={() => setAdvanced(true)}>
-              填写 Cookie / Referer
+            <button className="btn small primary" onClick={() => void pasteCurlFromClipboard()}>
+              粘贴浏览器 cURL
             </button>
-            <span className="faint small">站点常用这两招拦直链</span>
+            <button className="btn small" onClick={() => setAdvanced(true)}>
+              手动填写请求头
+            </button>
+            <span className="faint small">站点常用 UA / Referer / Cookie 拦直链</span>
           </div>
         )}
-      </div>
+      </section>
 
       {probe && (
         <>
-          <div className="card">
-            <h2>
-              {probe.totalStreams} 条轨道
-              <span className="muted small" style={{ fontWeight: 400 }}>
-                {' '}
-                · 已选 {selectedCount} · {probe.isLive ? '直播' : '点播'}
-              </span>
-            </h2>
+          <section className="card">
+            <div className="card-head">
+              <div>
+                <h2>选择轨道</h2>
+                <p className="muted small">
+                  {probe.totalStreams} 条轨道 · 已选 {selectedCount} ·{' '}
+                  {probe.isLive ? '直播' : '点播'}
+                </p>
+              </div>
+              <span className="badge accent">解析成功</span>
+            </div>
+            <StreamPicker
+              key={probe.probeId}
+              probeId={probe.probeId}
+              streams={probe.streams}
+              selection={selection}
+              onChange={setSelection}
+            />
+          </section>
 
-            <StreamPicker streams={probe.streams} selection={selection} onChange={setSelection} />
-          </div>
-
-          <div className="card">
-            <h2>输出</h2>
+          <section className="card">
+            <h2>输出设置</h2>
 
             <div className="field">
               <label>文件名</label>
@@ -362,11 +506,53 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
                 </span>
               </div>
             </div>
+          </section>
 
-          </div>
+          <section className="card adv-card">
+            <div className="card-head adv-head">
+              <div>
+                <h2>高级设置</h2>
+                <p className="muted small">
+                  {probe.isLive
+                    ? '检测到直播流：可展开配置直播录制选项（录制时长 / 实时合并 / 管道混流）'
+                    : 'N_m3u8DL-RE 下载 / 字幕 / 解密 / 直播 / 混流 / 选流参数，默认使用设置页中的全局配置'}
+                </p>
+              </div>
+              <div className="row">
+                {probe.isLive && <span className="badge warn">直播流</span>}
+                {advChanged > 0 && <span className="badge accent">已覆盖 {advChanged} 项</span>}
+                <button
+                  className={`btn ghost small${advOpen ? ' active' : ''}`}
+                  onClick={() => setAdvOpen((v) => !v)}
+                >
+                  {advOpen ? '收起' : '展开'}
+                </button>
+              </div>
+            </div>
+            {advOpen && (
+              <>
+                <AdvancedFields value={advOpts} onChange={patchAdvanced} />
+                {advChanged > 0 && (
+                  <div className="adv-reset">
+                    <button className="link small" onClick={resetAdvanced}>
+                      恢复全局默认
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
 
           <div className="modal-actions">
             <span className="faint small">已选 {selectedCount} 条轨道</span>
+            <button
+              className="btn"
+              onClick={() => void startPlay()}
+              disabled={starting || playLoading || playableCount === 0}
+              title="使用系统原生 HLS 播放器在线预览"
+            >
+              {playLoading ? '准备播放…' : '在线播放'}
+            </button>
             <button
               className="btn primary"
               onClick={start}
@@ -376,6 +562,15 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
             </button>
           </div>
         </>
+      )}
+
+      {playing && (
+        <StreamPlayerModal
+          url={playing.url}
+          title={playing.title}
+          tracks={playing.tracks}
+          onClose={() => setPlaying(null)}
+        />
       )}
 
       {dirOpen && (

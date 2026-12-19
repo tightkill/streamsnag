@@ -14,7 +14,7 @@ pub async fn get(State(st): State<AppState>) -> Json<Value> {
 
 pub async fn put(
     State(st): State<AppState>,
-    Json(input): Json<Settings>,
+    Json(mut input): Json<Settings>,
 ) -> ApiResult<Json<Value>> {
     if !matches!(input.proxy.mode.as_str(), "system" | "direct" | "custom") {
         return Err(ApiError::BadRequest(
@@ -37,6 +37,12 @@ pub async fn put(
         }
         proxy::validate(&rule.proxy).map_err(|e| ApiError::BadRequest(format!("第 {n} 条规则：{e}")))?;
     }
+
+    input.advanced.normalize();
+    input
+        .advanced
+        .validate()
+        .map_err(|e| ApiError::BadRequest(format!("高级参数：{e}")))?;
 
     // 立即把新的 fd 上限应用到当前进程：之后新起的任务即可继承，
     // 不需要重启 daemon（正在跑的任务不受影响）。

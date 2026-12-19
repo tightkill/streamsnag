@@ -1,8 +1,113 @@
-use crate::model::StreamDto;
+use crate::model::{SegmentDto, StreamDto};
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// 一条轨道对应的分片清单，来自 meta.json / meta_selected.json 或 HLS 播放列表。
+#[derive(Debug, Clone, Default)]
+pub struct MediaInfo {
+    pub segments: Vec<SegmentDto>,
+    pub total_duration: Option<f64>,
+    pub is_live: Option<bool>,
+}
+
+/// 读取 meta.json / meta_selected.json 里带 Playlist 的轨道，按轨道 URL 索引。
+///
+/// 内核解析主清单时 meta.json 里每个变体的 SegmentsCount 都是 0，
+/// 只有被选中的轨道才会把完整分片写进 meta_selected.json 的 Playlist。
+pub fn parse_media_info(path: &Path) -> HashMap<String, MediaInfo> {
+    let mut out = HashMap::new();
+    let Ok(raw) = fs::read(path) else {
+        return out;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(strip_bom(&raw)) else {
+        return out;
+    };
+    let Some(arr) = value.as_array() else {
+        return out;
+    };
+    for item in arr {
+        let url = str_field(item, "Url").unwrap_or_default();
+        if url.is_empty() {
+            continue;
+        }
+        let Some(playlist) = item.get("Playlist") else {
+            continue;
+        };
+        let mut segments = Vec::new();
+        let mut next_index = 0u64;
+        if let Some(parts) = playlist.get("MediaParts").and_then(|p| p.as_array()) {
+            for part in parts {
+                let Some(segs) = part.get("MediaSegments").and_then(|v| v.as_array()) else {
+                    continue;
+                };
+                for seg in segs {
+                    let index = seg
+                        .get("Index")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(next_index);
+                    next_index = index + 1;
+                    let duration = seg.get("Duration").and_then(|v| v.as_f64());
+                    let method = seg
+                        .get("EncryptInfo")
+                        .and_then(|e| e.get("Method"))
+                        .and_then(|m| m.as_str())
+                        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("NONE"))
+                        .map(str::to_string);
+                    let encrypted = method.is_some()
+                        || seg
+                            .get("IsEncrypted")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                    let bytes = seg
+                        .get("ExpectLength")
+                        .and_then(|v| v.as_u64())
+                        .filter(|v| *v > 0);
+                    let start = seg.get("StartRange").and_then(|v| v.as_u64());
+                    let stop = seg.get("StopRange").and_then(|v| v.as_u64());
+                    let byte_range = match (start, stop) {
+                        (Some(a), Some(b)) if b > a => Some(format!("{}-{}", a, b - 1)),
+                        _ => None,
+                    };
+                    segments.push(SegmentDto {
+                        index,
+                        duration,
+                        bytes,
+                        url: str_field(seg, "Url").unwrap_or_default(),
+                        encrypted,
+                        encryption: method,
+                        byte_range,
+                    });
+                }
+            }
+        }
+        if segments.is_empty() {
+            continue;
+        }
+        let mut total_duration = playlist
+            .get("TotalDuration")
+            .and_then(|v| v.as_f64())
+            .filter(|v| *v > 0.0);
+        if total_duration.is_none() {
+            let sum: f64 = segments.iter().filter_map(|s| s.duration).sum();
+            if sum > 0.0 {
+                total_duration = Some(sum);
+            }
+        }
+        let is_live = playlist.get("IsLive").and_then(|v| v.as_bool());
+        out.insert(
+            url,
+            MediaInfo {
+                segments,
+                total_duration,
+                is_live,
+            },
+        );
+    }
+    out
+}
 
 /// 读取内核写出的 meta.json。
 ///
@@ -47,6 +152,9 @@ pub fn parse_meta(path: &Path) -> Result<Vec<StreamDto>> {
             role: str_field(item, "Role").filter(|s| !s.is_empty()),
             url,
             segments_count: num_field(item, "SegmentsCount").map(|v| v as u64),
+            total_duration: None,
+            is_live: None,
+            encrypted: None,
         });
     }
     Ok(out)

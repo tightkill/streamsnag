@@ -1,10 +1,11 @@
-use crate::model::StreamDto;
+use crate::model::{SegmentDto, StreamDto};
 use crate::state::{now_ms, AppState, ProbeRecord};
 use crate::kernel::{args, meta};
 use crate::proxy;
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -143,13 +144,59 @@ pub async fn probe(State(st): State<AppState>, Json(req): Json<crate::model::Pro
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| tmp_dir.clone());
 
-    let streams: Vec<StreamDto> = meta::parse_meta(&meta_path)
+    let mut streams: Vec<StreamDto> = meta::parse_meta(&meta_path)
         .map_err(|e| ApiError::Upstream(format!("解析 meta.json 失败: {e}")))?;
     if streams.is_empty() {
         return Err(ApiError::Upstream("没有解析到任何轨道".into()));
     }
 
-    let is_live = output.contains("LIVE") || output.contains("直播");
+    // 补齐分片信息：meta.json 里主清单的变体 SegmentsCount 通常为 0，
+    // 完整 Playlist 在 meta_selected.json（仅选中轨道）里；其余 HLS 变体轻量抓取一次播放列表。
+    let mut media = meta::parse_media_info(&meta_path);
+    let selected_meta = work_dir.join("meta_selected.json");
+    if selected_meta.exists() {
+        media.extend(meta::parse_media_info(&selected_meta));
+    }
+    if !is_local {
+        let missing: Vec<(usize, String)> = streams
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.segments_count.unwrap_or(0) == 0)
+            .filter(|(_, s)| {
+                s.url.starts_with("http://") || s.url.starts_with("https://")
+            })
+            .take(24)
+            .map(|(i, s)| (i, s.url.clone()))
+            .collect();
+        let mut handles = Vec::new();
+        for (idx, stream_url) in missing {
+            let headers = req.headers.clone();
+            let fetch_proxy = choice.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                crate::hls::fetch_media_playlist(&stream_url, &headers, &fetch_proxy)
+            });
+            handles.push((idx, handle));
+        }
+        for (idx, handle) in handles {
+            if let Ok(Ok(Ok(info))) = tokio::time::timeout(Duration::from_secs(20), handle).await {
+                media.entry(streams[idx].url.clone()).or_insert(info);
+            }
+        }
+    }
+    let mut segments_map: HashMap<String, Vec<SegmentDto>> = HashMap::new();
+    for s in streams.iter_mut() {
+        if let Some(info) = media.get(&s.url) {
+            s.segments_count = Some(info.segments.len() as u64);
+            s.total_duration = info.total_duration;
+            s.is_live = info.is_live;
+            s.encrypted = Some(info.segments.iter().any(|x| x.encrypted));
+            segments_map.insert(s.id.clone(), info.segments.clone());
+        }
+    }
+
+    let is_live = output.contains("LIVE")
+        || output.contains("直播")
+        || streams.iter().any(|s| s.is_live == Some(true));
 
     let record = ProbeRecord {
         id: probe_id.clone(),
@@ -159,6 +206,8 @@ pub async fn probe(State(st): State<AppState>, Json(req): Json<crate::model::Pro
         work_dir: work_dir.clone(),
         headers: req.headers.clone(),
         streams: streams.clone(),
+        segments: segments_map,
+        is_live,
     };
     if let Ok(mut probes) = st.probes.lock() {
         probes.insert(probe_id.clone(), record);
@@ -177,6 +226,35 @@ pub async fn probe(State(st): State<AppState>, Json(req): Json<crate::model::Pro
         "proxyRule": resolved.matched_rule,
         "proxyOverride": req.proxy.filter(|v| !v.trim().is_empty()),
         "parsedAt": now_ms(),
+    })))
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct SegQuery {
+    #[serde(default)]
+    pub stream: Option<String>,
+}
+
+/// 按需读取某条轨道的分片明细（解析结果存在内存里，重启/过期后需重新解析）。
+pub async fn probe_segments(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<SegQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let stream_id = q
+        .stream
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::BadRequest("缺少 stream 参数".into()))?;
+    let probes = st.probes.lock().map_err(|_| ApiError::Internal("锁中毒".into()))?;
+    let record = probes
+        .get(&id)
+        .ok_or_else(|| ApiError::NotFound("解析结果已过期，请重新解析".into()))?;
+    let segments = record.segments.get(&stream_id).cloned().unwrap_or_default();
+    Ok(Json(json!({
+        "probeId": id,
+        "streamId": stream_id,
+        "segments": segments,
     })))
 }
 

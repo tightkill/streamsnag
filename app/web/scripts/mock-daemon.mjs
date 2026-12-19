@@ -29,6 +29,42 @@ const SETTINGS = {
   storage: { defaultSaveDir: '/Users/tk/Movies', cleanTmpOnDone: true },
   ffmpeg: { source: 'auto', customUrl: '' },
   onboarding: { completed: true },
+  advanced: {
+    downloadRetryCount: 3,
+    httpRequestTimeout: 100,
+    checkSegmentsCount: true,
+    appendUrlParams: false,
+    concurrentDownload: false,
+    savePattern: '',
+    customRange: '',
+    noDateInfo: false,
+    maxSpeed: '',
+    subFormat: 'SRT',
+    autoSubtitleFix: true,
+    subOnly: false,
+    keys: [],
+    keyTextFile: '',
+    decryptionEngine: '',
+    decryptionBinaryPath: '',
+    mp4RealTimeDecryption: false,
+    selectVideo: '',
+    selectAudio: '',
+    selectSubtitle: '',
+    adKeyword: '',
+    livePerformAsVod: false,
+    liveRealTimeMerge: false,
+    liveKeepSegments: true,
+    livePipeMux: false,
+    liveFixVttByAudio: false,
+    liveRecordLimit: '',
+    liveWaitTime: 0,
+    liveTakeCount: 16,
+    muxer: '',
+    muxerBinPath: '',
+    muxSkipSub: false,
+    muxKeep: false,
+    muxImports: [],
+  },
 }
 
 const HEALTH = {
@@ -42,14 +78,24 @@ const HEALTH = {
 }
 
 const STREAMS = [
-  { id: 'v0', mediaType: 'video', resolution: '1920x1080', bandwidth: 5324000, codecs: 'avc1.640028', frameRate: 30, role: '1080p 高码率', url: 'v', segmentsCount: 312, selector: 'b:5324000' },
-  { id: 'v1', mediaType: 'video', resolution: '1280x720', bandwidth: 2410000, codecs: 'avc1.64001f', frameRate: 30, role: '720p 标准', url: 'v', segmentsCount: 312, selector: 'b:2410000' },
-  { id: 'v2', mediaType: 'video', resolution: '854x480', bandwidth: 964000, codecs: 'avc1.64001e', frameRate: 30, role: '480p 流畅', url: 'v', segmentsCount: 312, selector: 'b:964000' },
-  { id: 'a0', mediaType: 'audio', language: 'zh', name: '中文', channels: '2', codecs: 'mp4a.40.2', bandwidth: 128000, url: 'a', segmentsCount: 312, selector: 'a:zh' },
-  { id: 'a1', mediaType: 'audio', language: 'en', name: 'English', channels: '2', codecs: 'mp4a.40.2', bandwidth: 128000, url: 'a', segmentsCount: 312, selector: 'a:en' },
-  { id: 's0', mediaType: 'subtitle', language: 'zh', name: '简体中文', groupId: 'sub', url: 's', segmentsCount: 312, selector: 's:zh' },
-  { id: 's1', mediaType: 'subtitle', language: 'en', name: 'English', groupId: 'sub', url: 's', segmentsCount: 312, selector: 's:en' },
+  { id: 'v0', mediaType: 'video', resolution: '1920x1080', bandwidth: 5324000, codecs: 'avc1.640028', frameRate: 30, role: '1080p 高码率', url: 'v', segmentsCount: 312, totalDuration: 2496, isLive: false, encrypted: false, selector: 'b:5324000' },
+  { id: 'v1', mediaType: 'video', resolution: '1280x720', bandwidth: 2410000, codecs: 'avc1.64001f', frameRate: 30, role: '720p 标准', url: 'v', segmentsCount: 312, totalDuration: 2496, isLive: false, encrypted: false, selector: 'b:2410000' },
+  { id: 'v2', mediaType: 'video', resolution: '854x480', bandwidth: 964000, codecs: 'avc1.64001e', frameRate: 30, role: '480p 流畅', url: 'v', segmentsCount: 312, totalDuration: 2496, isLive: false, encrypted: false, selector: 'b:964000' },
+  { id: 'a0', mediaType: 'audio', language: 'zh', name: '中文', channels: '2', codecs: 'mp4a.40.2', bandwidth: 128000, url: 'a', segmentsCount: 312, totalDuration: 2496, isLive: false, encrypted: false, selector: 'a:zh' },
+  { id: 'a1', mediaType: 'audio', language: 'en', name: 'English', channels: '2', codecs: 'mp4a.40.2', bandwidth: 128000, url: 'a', segmentsCount: 312, totalDuration: 2496, isLive: false, encrypted: false, selector: 'a:en' },
+  { id: 's0', mediaType: 'subtitle', language: 'zh', name: '简体中文', groupId: 'sub', url: 's', segmentsCount: 312, totalDuration: 2496, isLive: false, encrypted: false, selector: 's:zh' },
+  { id: 's1', mediaType: 'subtitle', language: 'en', name: 'English', groupId: 'sub', url: 's', segmentsCount: 312, totalDuration: 2496, isLive: false, encrypted: false, selector: 's:en' },
 ]
+
+const SEGMENTS = Array.from({ length: 12 }, (_, i) => ({
+  index: i,
+  duration: 8,
+  bytes: i === 3 ? null : 1_842_816,
+  url: `https://cdn.demo.example.com/vod/1080p/seg-${String(i).padStart(4, '0')}.m4s?token=mock`,
+  encrypted: i % 4 === 3,
+  encryption: i % 4 === 3 ? 'AES-128' : null,
+  byteRange: null,
+}))
 
 const PROBE = {
   probeId: 'mock-probe-1',
@@ -84,6 +130,7 @@ function job(partial) {
     queuePosition: null,
     threads: 8,
     canResume: false,
+    isLive: false,
     logs: [],
     ...partial,
   }
@@ -131,6 +178,16 @@ const JOBS = [
     bytes: 180_000_000,
     totalBytes: 600_000_000,
     canResume: true,
+  }),
+  job({
+    saveName: '体育频道直播.ts',
+    state: 'downloading',
+    isLive: true,
+    percent: 0,
+    bytes: 486_539_264,
+    totalBytes: 0,
+    speed: 2_516_582,
+    logs: [{ at: Date.now(), level: 'INFO', text: '直播录制中…' }],
   }),
 ]
 
@@ -221,6 +278,8 @@ function apiFor(mode, url, method) {
   }
   if (url.startsWith('/api/jobs/')) return { ok: true }
   if (url === '/api/probe') return PROBE
+  if (url === '/api/play') return { playId: 'mock-play', url: '/api/play/mock-play/index.m3u8' }
+  if (url === '/api/probes/mock-probe-1/segments') return { probeId: 'mock-probe-1', streamId: 'v0', segments: SEGMENTS }
   if (url === '/api/onboarding') return onboardingFor(mode)
   if (url.startsWith('/api/onboarding')) return { ok: true, dismissed: true }
   if (url === '/api/system') return SYSTEM

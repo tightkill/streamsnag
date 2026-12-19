@@ -34,6 +34,9 @@ pub struct PersistedJob {
     pub proxy: String,
     #[serde(default = "default_threads")]
     pub threads: u32,
+    /// 直播录制任务（老 job.json 缺字段时按点播处理）
+    #[serde(default)]
+    pub is_live: bool,
     /// 完整 argv（不含程序路径）。续传靠它原样重跑，所以必须持久化。
     #[serde(default)]
     pub argv: Vec<String>,
@@ -61,6 +64,7 @@ impl From<&JobRecord> for PersistedJob {
             outputs: job.outputs.clone(),
             proxy: job.proxy.clone(),
             threads: job.threads,
+            is_live: job.is_live,
             argv: job.argv.clone(),
             logs: job.logs.iter().rev().take(200).rev().cloned().collect(),
         }

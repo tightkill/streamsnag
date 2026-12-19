@@ -1,5 +1,8 @@
 import type {
+  AdvancedOptions,
   FsListing,
+  PlayTrack,
+  ProbeSegmentsResponse,
   ResolvedProxy,
   Settings,
   SystemInfo,
@@ -49,6 +52,8 @@ export interface CreateJobInput {
   delAfterDone?: boolean
   /** rule（跟随规则）| system | direct | 代理地址 */
   proxy?: string
+  /** Phase 1 高级参数（任务级覆盖） */
+  advanced?: AdvancedOptions
 }
 
 export const api = {
@@ -74,6 +79,23 @@ export const api = {
     }),
 
   listJobs: () => req<{ jobs: JobView[] }>('/api/jobs'),
+
+  probeSegments: (probeId: string, streamId: string) =>
+    req<ProbeSegmentsResponse>(
+      `/api/probes/${encodeURIComponent(probeId)}/segments?stream=${encodeURIComponent(streamId)}`,
+    ),
+
+  createPlay: (input: {
+    probeId: string
+    video: string[]
+    audio: string[]
+    subtitle: string[]
+    proxy?: string
+  }) =>
+    req<{ playId: string; url: string; tracks?: PlayTrack[] }>('/api/play', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   createJob: (input: CreateJobInput) =>
     req<{ jobId: string; saveName: string }>('/api/jobs', {

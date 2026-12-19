@@ -1,3 +1,4 @@
+use crate::settings::AdvancedOptions;
 use serde::{Deserialize, Serialize};
 
 /// 一条可下载的轨道，字段来自内核写出的 meta.json。
@@ -19,8 +20,31 @@ pub struct StreamDto {
     pub role: Option<String>,
     pub url: String,
     pub segments_count: Option<u64>,
+    /// 所有分片时长之和（秒）
+    #[serde(default)]
+    pub total_duration: Option<f64>,
+    /// 是否直播流（无 ENDLIST）
+    #[serde(default)]
+    pub is_live: Option<bool>,
+    /// 是否包含加密分片
+    #[serde(default)]
+    pub encrypted: Option<bool>,
     /// 回传给内核的 `-sv/-sa/-ss` 表达式（不含前导参数名）。
     pub selector: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentDto {
+    pub index: u64,
+    pub duration: Option<f64>,
+    /// 预期字节数（仅 meta 文件里带 ExpectLength 或 BYTERANGE 时有值）
+    pub bytes: Option<u64>,
+    pub url: String,
+    pub encrypted: bool,
+    /// 加密方式，例如 AES-128；未加密为 None
+    pub encryption: Option<String>,
+    pub byte_range: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +94,8 @@ pub struct JobView {
     pub threads: u32,
     /// 是否允许「继续下载」：中断/失败/已取消，且留有完整命令行。
     pub can_resume: bool,
+    /// 是否为直播流录制任务
+    pub is_live: bool,
     pub logs: Vec<LogLine>,
 }
 
@@ -122,6 +148,24 @@ pub struct CreateJobReq {
     #[serde(default)]
     pub del_after_done: Option<bool>,
     /// 任务级代理覆盖：缺省/rule 跟随规则，system 强制系统代理，direct 强制直连，其余视为代理地址
+    #[serde(default)]
+    pub proxy: Option<String>,
+    /// 任务级高级参数覆盖；缺省使用 settings.advanced
+    #[serde(default)]
+    pub advanced: Option<AdvancedOptions>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayReq {
+    pub probe_id: String,
+    #[serde(default)]
+    pub video: Vec<String>,
+    #[serde(default)]
+    pub audio: Vec<String>,
+    #[serde(default)]
+    pub subtitle: Vec<String>,
+    /// 与创建任务相同的代理覆盖语义
     #[serde(default)]
     pub proxy: Option<String>,
 }

@@ -145,6 +145,368 @@ impl OnboardingState {
     }
 }
 
+/// 混流时引入的外部媒体（对应一条 `--mux-import`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MuxImport {
+    /// 绝对路径（需存在）
+    pub path: String,
+    /// 语言代码（可选）
+    pub lang: String,
+    /// 名称/描述（可选）
+    pub name: String,
+}
+
+impl MuxImport {
+    pub fn is_empty(&self) -> bool {
+        self.path.trim().is_empty() && self.lang.trim().is_empty() && self.name.trim().is_empty()
+    }
+}
+
+/// N_m3u8DL-RE 高级参数：全局作为新建任务默认值，任务级可覆盖。
+/// 所有字段都带 serde 默认值，老版本 settings.json 缺字段时自动补齐。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AdvancedOptions {
+    // ---- 下载 ----
+    /// --download-retry-count
+    pub download_retry_count: u32,
+    /// --http-request-timeout（秒）
+    pub http_request_timeout: u32,
+    /// --check-segments-count
+    pub check_segments_count: bool,
+    /// --append-url-params
+    pub append_url_params: bool,
+    /// --concurrent-download
+    pub concurrent_download: bool,
+    /// --save-pattern，需以 <SaveName> 开头（应用按该前缀识别产物）
+    pub save_pattern: String,
+    /// --custom-range，如 0-10 / 10- / -99 / 05:00-20:00
+    pub custom_range: String,
+    /// --no-date-info
+    pub no_date_info: bool,
+    /// --max-speed，如 15M / 100K
+    pub max_speed: String,
+    // ---- 字幕 ----
+    /// --sub-format：SRT | VTT
+    pub sub_format: String,
+    /// --auto-subtitle-fix
+    pub auto_subtitle_fix: bool,
+    /// --sub-only
+    pub sub_only: bool,
+    // ---- 解密 ----
+    /// --key，可多条：每行 KEY 或 KID:KEY
+    pub keys: Vec<String>,
+    /// --key-text-file
+    pub key_text_file: String,
+    /// --decryption-engine：空 = 内核默认；MP4DECRYPT | FFMPEG | SHAKA_PACKAGER
+    pub decryption_engine: String,
+    /// --decryption-binary-path
+    pub decryption_binary_path: String,
+    /// --mp4-real-time-decryption
+    pub mp4_real_time_decryption: bool,
+    // ---- 选流 ----
+    /// 覆盖已选视频轨的 -sv 表达式（留空则用勾选结果）
+    pub select_video: String,
+    /// 覆盖已选音频轨的 -sa 表达式
+    pub select_audio: String,
+    /// 覆盖已选字幕轨的 -ss 表达式
+    pub select_subtitle: String,
+    /// --ad-keyword
+    pub ad_keyword: String,
+    // ---- 直播录制 ----
+    /// --live-perform-as-vod
+    pub live_perform_as_vod: bool,
+    /// --live-real-time-merge
+    pub live_real_time_merge: bool,
+    /// --live-keep-segments
+    pub live_keep_segments: bool,
+    /// --live-pipe-mux
+    pub live_pipe_mux: bool,
+    /// --live-fix-vtt-by-audio
+    pub live_fix_vtt_by_audio: bool,
+    /// --live-record-limit，格式 HH:MM:SS，留空不限
+    pub live_record_limit: String,
+    /// --live-wait-time（秒），0 = 不传由内核自动决定
+    pub live_wait_time: u32,
+    /// --live-take-count
+    pub live_take_count: u32,
+    // ---- 混流扩展（-M / --mux-import） ----
+    /// -M muxer=：空 = 内核默认（ffmpeg）；ffmpeg | mkvmerge
+    pub muxer: String,
+    /// -M bin_path=
+    pub muxer_bin_path: String,
+    /// -M skip_sub=true
+    pub mux_skip_sub: bool,
+    /// -M keep=true
+    pub mux_keep: bool,
+    /// --mux-import 列表
+    pub mux_imports: Vec<MuxImport>,
+}
+
+impl Default for AdvancedOptions {
+    fn default() -> Self {
+        Self {
+            download_retry_count: 3,
+            http_request_timeout: 100,
+            check_segments_count: true,
+            append_url_params: false,
+            concurrent_download: false,
+            save_pattern: String::new(),
+            custom_range: String::new(),
+            no_date_info: false,
+            max_speed: String::new(),
+            sub_format: "SRT".to_string(),
+            auto_subtitle_fix: true,
+            sub_only: false,
+            keys: Vec::new(),
+            key_text_file: String::new(),
+            decryption_engine: String::new(),
+            decryption_binary_path: String::new(),
+            mp4_real_time_decryption: false,
+            select_video: String::new(),
+            select_audio: String::new(),
+            select_subtitle: String::new(),
+            ad_keyword: String::new(),
+            live_perform_as_vod: false,
+            live_real_time_merge: false,
+            live_keep_segments: true,
+            live_pipe_mux: false,
+            live_fix_vtt_by_audio: false,
+            live_record_limit: String::new(),
+            live_wait_time: 0,
+            live_take_count: 16,
+            muxer: String::new(),
+            muxer_bin_path: String::new(),
+            mux_skip_sub: false,
+            mux_keep: false,
+            mux_imports: Vec::new(),
+        }
+    }
+}
+
+impl AdvancedOptions {
+    /// 裁剪空白并规范化枚举大小写。
+    pub fn normalize(&mut self) {
+        self.save_pattern = self.save_pattern.trim().to_string();
+        self.custom_range = self.custom_range.trim().to_string();
+        self.max_speed = self.max_speed.trim().to_string();
+        self.sub_format = self.sub_format.trim().to_ascii_uppercase();
+        if self.sub_format.is_empty() {
+            self.sub_format = "SRT".to_string();
+        }
+        self.keys = self
+            .keys
+            .iter()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .collect();
+        self.key_text_file = self.key_text_file.trim().to_string();
+        self.decryption_engine = self.decryption_engine.trim().to_ascii_uppercase();
+        self.decryption_binary_path = self.decryption_binary_path.trim().to_string();
+        self.select_video = self.select_video.trim().to_string();
+        self.select_audio = self.select_audio.trim().to_string();
+        self.select_subtitle = self.select_subtitle.trim().to_string();
+        self.ad_keyword = self.ad_keyword.trim().to_string();
+        self.live_record_limit = self.live_record_limit.trim().to_string();
+        self.muxer = self.muxer.trim().to_ascii_lowercase();
+        self.muxer_bin_path = self.muxer_bin_path.trim().to_string();
+        self.mux_imports = self
+            .mux_imports
+            .iter()
+            .filter(|i| !i.is_empty())
+            .map(|i| MuxImport {
+                path: i.path.trim().to_string(),
+                lang: i.lang.trim().to_string(),
+                name: i.name.trim().to_string(),
+            })
+            .collect();
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.download_retry_count > 50 {
+            return Err("分片重试次数应在 0–50 之间".into());
+        }
+        if !(1..=3600).contains(&self.http_request_timeout) {
+            return Err("HTTP 请求超时应在 1–3600 秒之间".into());
+        }
+        if !self.max_speed.is_empty() && !valid_speed(&self.max_speed) {
+            return Err("限速格式无效，例如 15M、100K 或 1.5Mbps".into());
+        }
+        if !self.save_pattern.is_empty() {
+            if self.save_pattern.chars().count() > 200 {
+                return Err("命名模板过长（最多 200 字符）".into());
+            }
+            if has_control(&self.save_pattern) {
+                return Err("命名模板不能包含换行或控制字符".into());
+            }
+            if self.save_pattern.contains('/') || self.save_pattern.contains('\\') {
+                return Err("命名模板不能包含路径分隔符".into());
+            }
+            if !self.save_pattern.starts_with("<SaveName>") {
+                return Err("命名模板需以 <SaveName> 开头，便于应用识别产物".into());
+            }
+        }
+        if !self.custom_range.is_empty() && !valid_range(&self.custom_range) {
+            return Err("分片范围格式无效，例如 0-10、10-、-99、05:00-20:00".into());
+        }
+        if !matches!(self.sub_format.as_str(), "SRT" | "VTT") {
+            return Err("字幕格式只能是 SRT 或 VTT".into());
+        }
+        if !matches!(
+            self.decryption_engine.as_str(),
+            "" | "MP4DECRYPT" | "FFMPEG" | "SHAKA_PACKAGER"
+        ) {
+            return Err("解密引擎只能是 MP4DECRYPT / FFMPEG / SHAKA_PACKAGER 或留空".into());
+        }
+        for (path, label) in [
+            (&self.key_text_file, "密钥文件路径"),
+            (&self.decryption_binary_path, "解密程序路径"),
+        ] {
+            if path.chars().count() > 1024 || has_control(path) {
+                return Err(format!("{label}无效"));
+            }
+        }
+        for key in &self.keys {
+            if key.chars().count() > 4096
+                || !key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | ':' | '_' | '-'))
+            {
+                return Err("解密密钥格式无效：每行应为 KEY 或 KID:KEY（十六进制 / Base64）".into());
+            }
+        }
+        for (expr, label) in [
+            (&self.select_video, "视频选流表达式"),
+            (&self.select_audio, "音频选流表达式"),
+            (&self.select_subtitle, "字幕选流表达式"),
+            (&self.ad_keyword, "广告分片关键字"),
+        ] {
+            if expr.chars().count() > 500 || has_control(expr) {
+                return Err(format!("{label}无效（最多 500 字符且不能包含换行）"));
+            }
+        }
+        if !self.live_record_limit.is_empty() && !valid_time_limit(&self.live_record_limit) {
+            return Err("直播录制时长格式应为 HH:MM:SS，例如 00:30:00".into());
+        }
+        if self.live_wait_time > 3600 {
+            return Err("直播刷新间隔应在 0–3600 秒之间".into());
+        }
+        if !(1..=999).contains(&self.live_take_count) {
+            return Err("直播首次分片数量应在 1–999 之间".into());
+        }
+        if !matches!(self.muxer.as_str(), "" | "ffmpeg" | "mkvmerge") {
+            return Err("混流器只能是 ffmpeg / mkvmerge 或留空".into());
+        }
+        if self.muxer_bin_path.chars().count() > 1024 || has_control(&self.muxer_bin_path) {
+            return Err("混流器路径无效".into());
+        }
+        if self.muxer_bin_path.contains(':') {
+            return Err("混流器路径不能包含冒号（-M 参数以冒号分隔）".into());
+        }
+        for (idx, imp) in self.mux_imports.iter().enumerate() {
+            let n = idx + 1;
+            if imp.path.is_empty() {
+                return Err(format!("第 {n} 个外部媒体缺少文件路径"));
+            }
+            if imp.path.chars().count() > 1024 || has_control(&imp.path) || imp.path.contains(':') {
+                return Err(format!("第 {n} 个外部媒体路径无效（不能包含换行或冒号）"));
+            }
+            if !std::path::Path::new(&imp.path).is_absolute() {
+                return Err(format!("第 {n} 个外部媒体路径需为绝对路径"));
+            }
+            if !std::path::Path::new(&imp.path).is_file() {
+                return Err(format!("外部媒体文件不存在：{}", imp.path));
+            }
+            if imp.lang.chars().count() > 64 || has_control(&imp.lang) || imp.lang.contains(':') {
+                return Err(format!("第 {n} 个外部媒体语言代码无效"));
+            }
+            if imp.name.chars().count() > 200
+                || has_control(&imp.name)
+                || imp.name.contains('"')
+                || imp.name.contains(':')
+            {
+                return Err(format!("第 {n} 个外部媒体名称无效（不能包含引号、冒号或换行）"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_time_limit(s: &str) -> bool {
+    let parts: Vec<&str> = s.split(':').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    let digits = |p: &str, max_len: usize| {
+        !p.is_empty() && p.len() <= max_len && p.chars().all(|c| c.is_ascii_digit())
+    };
+    if !digits(parts[0], 4) || parts[1].len() != 2 || parts[2].len() != 2 {
+        return false;
+    }
+    if !digits(parts[1], 2) || !digits(parts[2], 2) {
+        return false;
+    }
+    let minute: u32 = parts[1].parse().unwrap_or(99);
+    let second: u32 = parts[2].parse().unwrap_or(99);
+    minute < 60 && second < 60
+}
+
+fn has_control(s: &str) -> bool {
+    s.chars().any(|c| c == '\0' || c == '\r' || c == '\n')
+}
+
+fn valid_speed(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    let num = if let Some(v) = lower.strip_suffix("mbps") {
+        v
+    } else if let Some(v) = lower.strip_suffix("kbps") {
+        v
+    } else if let Some(v) = lower.strip_suffix('m') {
+        v
+    } else if let Some(v) = lower.strip_suffix('k') {
+        v
+    } else if let Some(v) = lower.strip_suffix('b') {
+        v
+    } else {
+        lower.as_str()
+    };
+    let num = num.trim();
+    !num.is_empty()
+        && num.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && num.parse::<f64>().map(|v| v > 0.0).unwrap_or(false)
+}
+
+fn valid_range(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let Some(left) = parts.next() else {
+        return false;
+    };
+    let Some(right) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let left = left.trim();
+    let right = right.trim();
+    if left.is_empty() && right.is_empty() {
+        return false;
+    }
+    let point_ok = |p: &str| {
+        if p.is_empty() {
+            return true;
+        }
+        if p.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+        p.contains(':')
+            && p.split(':')
+                .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
+    };
+    point_ok(left) && point_ok(right)
+}
+
 /// 应用自动更新偏好。daemon 只是替壳持久化这个开关：
 /// 检测/下载/安装全部由 Tauri 壳的 updater 插件完成。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +534,7 @@ pub struct Settings {
     pub ffmpeg: FfmpegOptions,
     pub onboarding: OnboardingState,
     pub updater: UpdaterOptions,
+    pub advanced: AdvancedOptions,
 }
 
 impl Default for Settings {
@@ -186,6 +549,7 @@ impl Default for Settings {
             ffmpeg: FfmpegOptions::default(),
             onboarding: OnboardingState::default(),
             updater: UpdaterOptions::default(),
+            advanced: AdvancedOptions::default(),
         }
     }
 }
@@ -211,4 +575,100 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
     std::fs::rename(&tmp, path(dir)).context("写入 settings.json 失败")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod advanced_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid_and_normalized() {
+        let mut a = AdvancedOptions::default();
+        assert!(a.validate().is_ok());
+        a.sub_format = " vtt ".into();
+        a.keys = vec![" 0123:abcd ".into(), "  ".into()];
+        a.normalize();
+        assert_eq!(a.sub_format, "VTT");
+        assert_eq!(a.keys, vec!["0123:abcd".to_string()]);
+        assert!(a.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_fields() {
+        let mut a = AdvancedOptions::default();
+        a.save_pattern = "<Resolution>_<SaveName>".into();
+        assert!(a.validate().is_err(), "模板需以 <SaveName> 开头");
+        a.save_pattern = "<SaveName>/../x".into();
+        assert!(a.validate().is_err(), "模板不能带路径");
+
+        let mut a = AdvancedOptions::default();
+        a.custom_range = "0-10-20".into();
+        assert!(a.validate().is_err());
+        a.custom_range = "05:00-20:00".into();
+        assert!(a.validate().is_ok());
+        a.custom_range = "-99".into();
+        assert!(a.validate().is_ok());
+
+        let mut a = AdvancedOptions::default();
+        a.max_speed = "15M".into();
+        assert!(a.validate().is_ok());
+        a.max_speed = "fast".into();
+        assert!(a.validate().is_err());
+
+        let mut a = AdvancedOptions::default();
+        a.decryption_engine = "BOGUS".into();
+        assert!(a.validate().is_err());
+        a.decryption_engine = "FFMPEG".into();
+        assert!(a.validate().is_ok());
+
+        let mut a = AdvancedOptions::default();
+        a.keys = vec!["not a key".into()];
+        assert!(a.validate().is_err());
+
+        // Phase 2：直播与混流扩展
+        let mut a = AdvancedOptions::default();
+        a.live_record_limit = "10:00".into();
+        assert!(a.validate().is_err());
+        a.live_record_limit = "00:10:00".into();
+        assert!(a.validate().is_ok());
+        a.live_take_count = 0;
+        assert!(a.validate().is_err());
+        a.live_take_count = 16;
+        a.live_wait_time = 4000;
+        assert!(a.validate().is_err());
+
+        let mut a = AdvancedOptions::default();
+        a.muxer = "mkvmerge".into();
+        assert!(a.validate().is_ok());
+        a.muxer = "bogus".into();
+        assert!(a.validate().is_err());
+        a.muxer = "".into();
+        a.muxer_bin_path = "/opt/bin:x".into();
+        assert!(a.validate().is_err());
+        a.muxer_bin_path = String::new();
+
+        let file = std::env::temp_dir().join("nm3-mux-import-test.srt");
+        std::fs::write(&file, "1\n00:00:00,000 --> 00:00:01,000\nhi\n").unwrap();
+        a.mux_imports = vec![MuxImport {
+            path: file.display().to_string(),
+            lang: "chi".into(),
+            name: "中文".into(),
+        }];
+        assert!(a.validate().is_ok());
+        a.mux_imports[0].path = "relative.srt".into();
+        assert!(a.validate().is_err());
+        a.mux_imports[0].path = "/tmp/definitely-missing-nm3.srt".into();
+        assert!(a.validate().is_err());
+        a.mux_imports[0].path = file.display().to_string();
+        a.mux_imports[0].name = "bad\"name".into();
+        assert!(a.validate().is_err());
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn old_settings_json_gets_advanced_default() {
+        let raw = r#"{"proxy":{"mode":"system","url":""},"rules":[]}"#;
+        let s: Settings = serde_json::from_str(raw).unwrap();
+        assert_eq!(s.advanced, AdvancedOptions::default());
+    }
 }

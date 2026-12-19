@@ -14,7 +14,32 @@ export interface StreamDto {
   role?: string | null
   url: string
   segmentsCount?: number | null
+  totalDuration?: number | null
+  isLive?: boolean | null
+  encrypted?: boolean | null
   selector: string
+}
+
+export interface SegmentDto {
+  index: number
+  duration?: number | null
+  bytes?: number | null
+  url: string
+  encrypted: boolean
+  encryption?: string | null
+  byteRange?: string | null
+}
+
+export interface PlayTrack {
+  id: string
+  kind: 'video' | 'audio' | 'subtitle'
+  url: string
+}
+
+export interface ProbeSegmentsResponse {
+  probeId: string
+  streamId: string
+  segments: SegmentDto[]
 }
 
 export interface ProxySettings {
@@ -99,6 +124,52 @@ export interface UpdaterOptions {
   autoCheck: boolean
 }
 
+export interface MuxImport {
+  path: string
+  lang: string
+  name: string
+}
+
+/** N_m3u8DL-RE 高级参数（Phase 1 + Phase 2：直播录制 / 混流扩展） */
+export interface AdvancedOptions {
+  downloadRetryCount: number
+  httpRequestTimeout: number
+  checkSegmentsCount: boolean
+  appendUrlParams: boolean
+  concurrentDownload: boolean
+  savePattern: string
+  customRange: string
+  noDateInfo: boolean
+  maxSpeed: string
+  subFormat: 'SRT' | 'VTT' | string
+  autoSubtitleFix: boolean
+  subOnly: boolean
+  keys: string[]
+  keyTextFile: string
+  decryptionEngine: string
+  decryptionBinaryPath: string
+  mp4RealTimeDecryption: boolean
+  selectVideo: string
+  selectAudio: string
+  selectSubtitle: string
+  adKeyword: string
+  // Phase 2：直播录制
+  livePerformAsVod: boolean
+  liveRealTimeMerge: boolean
+  liveKeepSegments: boolean
+  livePipeMux: boolean
+  liveFixVttByAudio: boolean
+  liveRecordLimit: string
+  liveWaitTime: number
+  liveTakeCount: number
+  // Phase 2：混流扩展与外部媒体
+  muxer: string
+  muxerBinPath: string
+  muxSkipSub: boolean
+  muxKeep: boolean
+  muxImports: MuxImport[]
+}
+
 export interface Settings {
   proxy: ProxySettings
   rules: ProxyRule[]
@@ -111,6 +182,8 @@ export interface Settings {
   onboarding?: OnboardingSettings
   /** 老版本 settings.json 可能没有这个字段 */
   updater?: UpdaterOptions
+  /** 老版本 settings.json 可能没有这个字段 */
+  advanced?: AdvancedOptions
 }
 
 export interface SaveDirStatus {
@@ -221,6 +294,8 @@ export interface JobView {
   /** 本任务的下载线程数 */
   threads: number
   canResume: boolean
+  /** 直播录制任务（无固定总量） */
+  isLive: boolean
   logs: LogLine[]
 }
 

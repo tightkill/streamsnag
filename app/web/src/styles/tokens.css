@@ -5,46 +5,56 @@
 
 :root {
   /* ---------- 背景层级 ---------- */
-  --bg-page: #f5f5f7; /* 主内容区背景 */
+  --bg-page: #f3f4f8; /* 主内容区背景 */
   --bg-surface: #ffffff; /* 卡片 / 弹层表面 */
-  --bg-raise: #f6f6f8; /* 悬停 / 嵌套区域 */
-  --bg-sidebar: #eeeef1; /* 侧边栏 */
-  --bg-inset: #f1f1f4; /* 进度条轨道 / 日志底 / 输入禁用 */
+  --bg-raise: #f7f8fb; /* 悬停 / 嵌套区域 */
+  --bg-sidebar: #15171d; /* 侧边栏 */
+  --bg-sidebar-bottom: #101216;
+  --bg-inset: #eef0f5; /* 进度条轨道 / 输入禁用 */
+
+  /* 深色侧栏专用 */
+  --sidebar-text: #eef1f7;
+  --sidebar-muted: #8b93a6;
+  --sidebar-faint: #626a7c;
+  --sidebar-hover: rgba(255, 255, 255, 0.06);
+  --sidebar-active: rgba(255, 255, 255, 0.1);
+  --sidebar-sep: rgba(255, 255, 255, 0.08);
 
   /* ---------- 文字层级 ---------- */
-  --text-primary: #1d1d1f;
-  --text-secondary: #5c5c63;
-  --text-tertiary: #9b9ba3;
+  --text-primary: #12151c;
+  --text-secondary: #555d6e;
+  --text-tertiary: #8b92a3;
   --text-inverse: #ffffff;
 
   /* ---------- 边框 / 分隔 ---------- */
-  --border: rgba(0, 0, 0, 0.08);
-  --border-strong: rgba(0, 0, 0, 0.16);
-  --separator: rgba(0, 0, 0, 0.06);
+  --border: #e5e8ef;
+  --border-strong: #d5d9e3;
+  --separator: #eef0f5;
 
   /* ---------- 主题色 ---------- */
-  --accent: #3478f6;
-  --accent-hover: #2b6ae2;
-  --accent-active: #245cc9;
-  --accent-soft: rgba(52, 120, 246, 0.1);
-  --accent-ring: rgba(52, 120, 246, 0.25);
+  --accent: #3b6cf5;
+  --accent-hover: #315de0;
+  --accent-active: #294fc4;
+  --accent-soft: rgba(59, 108, 245, 0.1);
+  --accent-ring: rgba(59, 108, 245, 0.22);
+  --accent-gradient: linear-gradient(135deg, #5b86ff 0%, #3b67ee 100%);
 
   /* ---------- 语义状态色 ---------- */
-  --success: #1e9e50;
-  --success-soft: rgba(48, 190, 100, 0.12);
-  --danger: #d93025;
-  --danger-soft: rgba(255, 59, 48, 0.1);
-  --warning: #b06000;
-  --warning-soft: rgba(255, 149, 0, 0.14);
-  --info: #6e6ad2;
-  --info-soft: rgba(110, 106, 210, 0.12);
-  /* 运行中沿用主题蓝；排队用中性灰蓝 */
+  --success: #169a57;
+  --success-soft: rgba(22, 154, 87, 0.11);
+  --danger: #e0464b;
+  --danger-soft: rgba(224, 70, 75, 0.1);
+  --warning: #c07808;
+  --warning-soft: rgba(217, 139, 20, 0.13);
+  --info: #6a66d4;
+  --info-soft: rgba(106, 102, 212, 0.12);
   --running: var(--accent);
   --running-soft: var(--accent-soft);
-  --queued: #6b7280;
-  --queued-soft: rgba(107, 114, 128, 0.12);
+  --queued: #727b8f;
+  --queued-soft: rgba(114, 123, 143, 0.13);
 
   /* ---------- 字号阶梯 ---------- */
+  --fs-11: 11px;
   --fs-12: 12px;
   --fs-13: 13px;
   --fs-15: 15px;
@@ -76,17 +86,17 @@
   --sp-6: 32px;
 
   /* ---------- 圆角 ---------- */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
 
   /* ---------- 阴影三档 ---------- */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.07);
-  --shadow-lg: 0 4px 14px rgba(0, 0, 0, 0.08), 0 20px 56px rgba(0, 0, 0, 0.18);
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-md: 0 1px 2px rgba(16, 24, 40, 0.03), 0 6px 20px rgba(16, 24, 40, 0.045);
+  --shadow-lg: 0 8px 24px rgba(16, 24, 40, 0.1), 0 28px 72px rgba(16, 24, 40, 0.2);
 
   /* ---------- 控件 ---------- */
-  --control-h: 30px; /* 默认按钮 / 输入高度 */
+  --control-h: 32px;
   --focus-ring: 0 0 0 3px var(--accent-ring);
   --transition-fast: 0.14s ease;
 }
@@ -138,7 +148,6 @@ button {
 
 /* ============================================================
    按钮
-   primary / secondary(默认) / danger / ghost × 默认/悬停/按下/禁用
    ============================================================ */
 
 button.btn {
@@ -149,7 +158,7 @@ button.btn {
   height: var(--control-h);
   padding: 0 14px;
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: 9px;
   background: var(--bg-surface);
   color: var(--text-primary);
   font-size: var(--fs-13);
@@ -164,7 +173,7 @@ button.btn {
 
 button.btn:hover:not(:disabled) {
   background: var(--bg-raise);
-  border-color: rgba(0, 0, 0, 0.22);
+  border-color: #c3c8d4;
 }
 
 button.btn:active:not(:disabled) {
@@ -173,28 +182,41 @@ button.btn:active:not(:disabled) {
 }
 
 button.btn.primary {
-  background: var(--accent);
+  background: var(--accent-gradient);
   border-color: transparent;
   color: var(--text-inverse);
-  box-shadow: 0 1px 2px rgba(36, 92, 201, 0.35);
+  box-shadow: 0 1px 2px rgba(40, 78, 190, 0.28), 0 4px 12px rgba(59, 108, 245, 0.22);
 }
 
 button.btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  filter: brightness(1.05);
+  border-color: transparent;
 }
 
 button.btn.primary:active:not(:disabled) {
-  background: var(--accent-active);
+  filter: brightness(0.97);
 }
 
 button.btn.danger {
   color: var(--danger);
-  border-color: rgba(217, 48, 37, 0.35);
+  border-color: rgba(224, 70, 75, 0.35);
 }
 
 button.btn.danger:hover:not(:disabled) {
   background: var(--danger-soft);
-  border-color: rgba(217, 48, 37, 0.5);
+  border-color: rgba(224, 70, 75, 0.5);
+}
+
+button.btn.danger-solid {
+  background: var(--danger);
+  border-color: transparent;
+  color: var(--text-inverse);
+  box-shadow: 0 1px 2px rgba(180, 35, 24, 0.25);
+}
+
+button.btn.danger-solid:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: var(--danger);
 }
 
 button.btn.ghost {
@@ -205,17 +227,23 @@ button.btn.ghost {
 }
 
 button.btn.ghost:hover:not(:disabled) {
-  background: rgba(0, 0, 0, 0.055);
+  background: rgba(16, 24, 40, 0.055);
+  border-color: transparent;
   color: var(--text-primary);
 }
 
-/* TaskCard 里「移除」用的组合 */
+button.btn.ghost.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 button.btn.ghost.danger {
   color: var(--danger);
 }
 
 button.btn.ghost.danger:hover:not(:disabled) {
   background: var(--danger-soft);
+  color: var(--danger);
 }
 
 button.btn:disabled {
@@ -225,10 +253,17 @@ button.btn:disabled {
 }
 
 button.btn.small {
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   font-size: var(--fs-12);
-  border-radius: 6px;
+  border-radius: 7px;
+}
+
+button.btn.lg {
+  height: 44px;
+  padding: 0 22px;
+  border-radius: 11px;
+  font-size: var(--fs-15);
 }
 
 button.link {
@@ -245,15 +280,14 @@ button.link:hover {
   text-decoration: underline;
 }
 
-/* 弹层关闭按钮等纯图标按钮 */
 button.icon {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
@@ -261,7 +295,7 @@ button.icon {
 }
 
 button.icon:hover {
-  background: rgba(0, 0, 0, 0.06);
+  background: rgba(16, 24, 40, 0.06);
   color: var(--text-primary);
 }
 
@@ -275,17 +309,22 @@ select {
   font: inherit;
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: 9px;
   padding: 6px 10px;
   background: var(--bg-surface);
   outline: none;
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
+input:not([type='checkbox']):not([type='radio']),
+select {
+  height: var(--control-h);
+}
+
 input:hover:not(:disabled):not(:focus),
 textarea:hover:not(:disabled):not(:focus),
 select:hover:not(:disabled):not(:focus) {
-  border-color: rgba(0, 0, 0, 0.24);
+  border-color: #c0c6d2;
 }
 
 input:focus,
@@ -308,13 +347,13 @@ textarea::placeholder {
 textarea {
   resize: vertical;
   line-height: var(--lh-relaxed);
+  padding: 8px 10px;
 }
 
 select {
-  height: var(--control-h);
   padding: 0 30px 0 10px;
   appearance: none;
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23707078' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2370798b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
   cursor: pointer;
@@ -324,6 +363,8 @@ input[type='checkbox'],
 input[type='radio'] {
   accent-color: var(--accent);
   margin: 0;
+  width: 15px;
+  height: 15px;
 }
 
 input[type='number'] {
@@ -339,8 +380,8 @@ input[type='number'] {
    ============================================================ */
 
 .bar {
-  height: 6px;
-  border-radius: 3px;
+  height: 8px;
+  border-radius: 999px;
   background: var(--bg-inset);
   overflow: hidden;
 }
@@ -348,13 +389,13 @@ input[type='number'] {
 .bar > i {
   display: block;
   height: 100%;
-  border-radius: 3px;
-  background: linear-gradient(90deg, var(--accent), #5a94ff);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4f7cff, #6f97ff);
   transition: width 0.4s ease;
 }
 
 .bar.done > i {
-  background: var(--success);
+  background: linear-gradient(90deg, #1aa55e, #35c27a);
 }
 
 .bar.indeterminate > i {
@@ -372,7 +413,7 @@ input[type='number'] {
 }
 
 /* ============================================================
-   徽标（chip：状态语义色 + 前置圆点）
+   徽标（chip / badge / pill）
    ============================================================ */
 
 .chip {
@@ -417,7 +458,6 @@ input[type='number'] {
   color: var(--danger);
 }
 
-/* 下载中徽标的圆点呼吸感 */
 .chip.active::before {
   animation: chip-pulse 1.6s ease-in-out infinite;
 }
@@ -430,6 +470,47 @@ input[type='number'] {
   50% {
     opacity: 0.35;
   }
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  line-height: 1.45;
+  white-space: nowrap;
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+}
+
+.badge.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.badge.warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.badge.ok {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
 }
 
 /* ============================================================
@@ -457,9 +538,9 @@ input[type='number'] {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(24, 24, 28, 0.32);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(12, 15, 24, 0.42);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   display: grid;
   place-items: center;
   padding: var(--sp-5);
@@ -478,20 +559,21 @@ input[type='number'] {
 
 .modal {
   background: var(--bg-surface);
+  border: 1px solid rgba(255, 255, 255, 0.5);
   border-radius: var(--radius-lg);
   width: 100%;
   max-width: 520px;
-  max-height: 82vh;
+  max-height: 88vh;
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-lg);
-  animation: modal-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  animation: modal-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.15);
 }
 
 @keyframes modal-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.965);
+    transform: translateY(12px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -500,53 +582,51 @@ input[type='number'] {
 }
 
 .modal-wide {
-  max-width: 800px;
+  max-width: 860px;
 }
 
 .modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--sp-4) var(--sp-5) var(--sp-3);
+  padding: 20px 24px 14px;
 }
 
 .modal-head h2 {
   font-size: var(--fs-17);
   font-weight: var(--fw-semibold);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 
 .modal-body {
-  padding: 0 var(--sp-5) var(--sp-5);
+  padding: 0 24px 24px;
   overflow: auto;
-}
-
-/* 底部有吸附操作条时留出高度，避免最后一行被遮住 */
-.modal-body:has(.modal-actions) {
-  padding-bottom: 72px;
 }
 
 .modal-foot {
   display: flex;
   justify-content: flex-end;
   gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-5);
+  padding: 14px 24px;
   border-top: 1px solid var(--separator);
   background: var(--bg-raise);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
-/* 弹层内吸附操作条 */
+/* 弹层底部操作条（跟随内容滚动，不遮挡列表） */
+.modal-body:has(.modal-actions) {
+  padding-bottom: 0;
+}
+
 .modal-actions {
-  position: sticky;
-  bottom: -20px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--sp-3);
-  margin: var(--sp-4) calc(-1 * var(--sp-5)) calc(-1 * var(--sp-5));
-  padding: var(--sp-3) var(--sp-5);
-  background: linear-gradient(to top, var(--bg-surface) 72%, rgba(255, 255, 255, 0));
+  margin: var(--sp-4) -24px -24px;
+  padding: 14px 24px 18px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--separator);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
@@ -557,19 +637,21 @@ input[type='number'] {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: var(--sp-5);
+  bottom: 28px;
   transform: translateX(-50%);
-  background: rgba(28, 28, 32, 0.92);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(20, 22, 29, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   color: var(--text-inverse);
-  padding: 9px 16px;
-  border-radius: var(--radius-md);
+  padding: 10px 18px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   font-size: var(--fs-13);
   font-weight: var(--fw-medium);
   z-index: 60;
-  box-shadow: var(--shadow-md);
+  box-shadow: 0 8px 28px rgba(12, 15, 24, 0.28);
   animation: toast-in 0.22s ease-out;
+  max-width: min(560px, calc(100vw - 40px));
 }
 
 @keyframes toast-in {

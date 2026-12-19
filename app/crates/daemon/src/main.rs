@@ -3,6 +3,7 @@ mod app_mode;
 mod auth;
 mod config;
 mod error;
+mod hls;
 mod kernel;
 mod model;
 mod net;

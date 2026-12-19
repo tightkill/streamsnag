@@ -12,6 +12,7 @@ pub mod health;
 pub mod jobs;
 pub mod kernels;
 pub mod onboarding;
+pub mod play;
 pub mod probe;
 pub mod settings;
 pub mod system;
@@ -81,6 +82,11 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health::health))
         .route("/probe", post(probe::probe))
+        .route("/probes/{id}/segments", get(probe::probe_segments))
+        .route("/play", post(play::create))
+        .route("/play/{id}/index.m3u8", get(play::index))
+        .route("/play/{id}/media/{stream}", get(play::media))
+        .route("/play/{id}/resource", get(play::resource))
         .route("/jobs", get(jobs::list).post(jobs::create))
         .route("/jobs/{id}", get(jobs::get_one).delete(jobs::delete))
         .route("/jobs/{id}/cancel", post(jobs::cancel))

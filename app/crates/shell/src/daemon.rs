@@ -89,12 +89,18 @@ pub fn runtime_conn() -> Option<(u16, String)> {
 }
 
 /// 编译期算出的前端资源指纹（build.rs 对 web/dist 求 FNV-1a）。
-/// 为空（如无前端的裸构建）时跳过比对。
+/// 注意：build.rs 通过 `cargo:rustc-env` 注入的是编译期变量，
+/// 必须用 `option_env!` 读取；用运行时 `std::env::var` 在 Finder 启动的 .app 里恒为空，
+/// 会导致永远复用旧 daemon、看不到新前端。
 fn expected_asset_hash() -> Option<String> {
-    match std::env::var("NM3_ASSET_HASH") {
-        Ok(h) if !h.is_empty() => Some(h),
-        _ => None,
+    if let Ok(h) = std::env::var("NM3_ASSET_HASH") {
+        if !h.is_empty() {
+            return Some(h);
+        }
     }
+    option_env!("NM3_ASSET_HASH")
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
 }
 
 /// 查询运行中 daemon 的 /api/health 拿 assetHash（health 无需鉴权）。

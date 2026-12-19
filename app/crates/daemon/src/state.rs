@@ -1,5 +1,5 @@
 use crate::config::{resolve_kernel, AppConfig};
-use crate::model::{JobView, LogLine, StreamDto};
+use crate::model::{JobView, LogLine, SegmentDto, StreamDto};
 use crate::settings::Settings;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -30,6 +30,21 @@ pub struct ProbeRecord {
     pub work_dir: PathBuf,
     pub headers: Vec<String>,
     pub streams: Vec<StreamDto>,
+    /// 按 streamId 索引的分片明细，供按需查看
+    pub segments: HashMap<String, Vec<SegmentDto>>,
+    /// 解析阶段判定为直播流（同 ProbeResponse.isLive）
+    pub is_live: bool,
+}
+
+#[derive(Clone)]
+pub struct PlaySession {
+    pub video: Option<StreamDto>,
+    pub audio: Vec<StreamDto>,
+    pub subtitle: Vec<StreamDto>,
+    pub headers: Vec<String>,
+    /// 播放会话共用的上游连接池（复用 TLS 连接，避免逐分片握手）
+    pub agent: Arc<ureq::Agent>,
+    pub created_at: u64,
 }
 
 pub struct JobRecord {
@@ -52,6 +67,8 @@ pub struct JobRecord {
     pub outputs: Vec<String>,
     pub proxy: String,
     pub threads: u32,
+    /// 直播录制任务（进度无固定总量，展示上不显示百分比/ETA）
+    pub is_live: bool,
     pub logs: Vec<LogLine>,
     /// 本次运行的完整 argv（不含程序路径），续传时原样重跑。
     pub argv: Vec<String>,
@@ -86,6 +103,7 @@ impl JobRecord {
             threads: self.threads,
             can_resume: matches!(self.state.as_str(), "interrupted" | "failed" | "canceled")
                 && !self.argv.is_empty(),
+            is_live: self.is_live,
             logs: self.logs.clone(),
         }
     }
@@ -157,6 +175,7 @@ impl JobRecord {
             outputs: p.outputs,
             proxy: p.proxy,
             threads: p.threads,
+            is_live: p.is_live,
             logs: p.logs,
             argv: p.argv,
             raw_tail: Vec::new(),
@@ -173,6 +192,8 @@ pub struct AppState {
     pub events: broadcast::Sender<String>,
     pub jobs: Arc<Mutex<HashMap<String, JobRecord>>>,
     pub probes: Arc<Mutex<HashMap<String, ProbeRecord>>>,
+    /// 在线播放会话：按 playId 保存选中轨道、请求头与代理出口
+    pub plays: Arc<Mutex<HashMap<String, PlaySession>>>,
     /// 正在执行中的解析 id：clean_tmp 必须跳过这些 probe 目录，
     /// 否则会把内核正在写的 meta.json / raw.m3u8 删掉。
     pub probing: Arc<Mutex<HashSet<String>>>,
@@ -210,6 +231,7 @@ impl AppState {
             events,
             jobs: Arc::new(Mutex::new(restored)),
             probes: Arc::new(Mutex::new(HashMap::new())),
+            plays: Arc::new(Mutex::new(HashMap::new())),
             probing: Arc::new(Mutex::new(HashSet::new())),
             kernel: Arc::new(Mutex::new(KernelStatus { path, version })),
             settings: Arc::new(Mutex::new(settings_loaded)),

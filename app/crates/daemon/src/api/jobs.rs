@@ -59,6 +59,22 @@ pub async fn create(
     };
     let proxy_label = choice.label();
 
+    // 高级参数：任务级覆盖优先，否则用全局默认；旧版 maxSpeed 字段仍然兼容
+    let mut advanced = req
+        .advanced
+        .clone()
+        .unwrap_or_else(|| settings.advanced.clone());
+    if let Some(ms) = req
+        .max_speed
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        advanced.max_speed = ms.to_string();
+    }
+    advanced.normalize();
+    advanced.validate().map_err(ApiError::BadRequest)?;
+
     let probe_id = req
         .probe_id
         .clone()
@@ -68,10 +84,17 @@ pub async fn create(
         let probes = st.probes.lock().map_err(|_| ApiError::Internal("锁中毒".into()))?;
         probes
             .get(&probe_id)
-            .map(|p| (p.streams.clone(), p.save_name.clone(), p.tmp_dir.clone()))
+            .map(|p| {
+                (
+                    p.streams.clone(),
+                    p.save_name.clone(),
+                    p.tmp_dir.clone(),
+                    p.is_live,
+                )
+            })
             .ok_or_else(|| ApiError::NotFound("解析结果已过期，请重新解析".into()))?
     };
-    let (all_streams, probe_save_name, probe_tmp) = probe;
+    let (all_streams, probe_save_name, probe_tmp, probe_is_live) = probe;
 
     let video = pick(&all_streams, &req.video);
     let audio = pick(&all_streams, &req.audio);
@@ -79,6 +102,12 @@ pub async fn create(
     if video.is_empty() && audio.is_empty() && subtitle.is_empty() {
         return Err(ApiError::BadRequest("至少要选择一条轨道".into()));
     }
+    let is_live = probe_is_live
+        || video
+            .iter()
+            .chain(audio.iter())
+            .chain(subtitle.iter())
+            .any(|s| s.is_live == Some(true));
 
     let program = st
         .kernel_bin()
@@ -96,6 +125,24 @@ pub async fn create(
         _ => (probe_save_name, None),
     };
     let save_name = args::sanitize_name(&raw_name);
+    let settings_merge = st
+        .settings
+        .lock()
+        .map(|s| s.merge.clone())
+        .unwrap_or_default();
+    let mux_format = req
+        .mux_format
+        .clone()
+        .or_else(|| ext_hint.clone())
+        .unwrap_or_else(|| settings_merge.mux_format.clone());
+    if !matches!(mux_format.as_str(), "mp4" | "mkv" | "none") {
+        return Err(ApiError::BadRequest("muxFormat 只能是 mp4 / mkv / none".into()));
+    }
+    if !advanced.mux_imports.is_empty() && mux_format == "none" {
+        return Err(ApiError::BadRequest(
+            "引入外部媒体需要开启混流（混流格式不能为 none）".into(),
+        ));
+    }
     let job_id = Uuid::new_v4().to_string();
     let job_root = st.cfg.jobs_dir().join(&job_id);
     let tmp_dir = job_root.join("tmp");
@@ -118,11 +165,6 @@ pub async fn create(
     };
 
     let threads = req.threads.unwrap_or(settings.jobs.threads.max(1)).max(1);
-    let settings_merge = st
-        .settings
-        .lock()
-        .map(|s| s.merge.clone())
-        .unwrap_or_default();
     let ffmpeg = args::ffmpeg_bin(&st.cfg.data_dir, program.parent());
     let spec = args::DownloadSpec {
         url: &kernel_url,
@@ -136,12 +178,8 @@ pub async fn create(
         audio: &audio,
         subtitle: &subtitle,
         threads: Some(threads),
-        max_speed: req.max_speed.as_deref(),
-        mux_format: req
-            .mux_format
-            .clone()
-            .or_else(|| ext_hint.clone())
-            .unwrap_or_else(|| settings_merge.mux_format.clone()),
+        advanced: &advanced,
+        mux_format: mux_format.clone(),
         del_after_done: req.del_after_done.unwrap_or(true),
         use_demuxer: settings_merge.use_demuxer,
         binary_merge: settings_merge.binary_merge,
@@ -168,6 +206,7 @@ pub async fn create(
         outputs: Vec::new(),
         proxy: proxy_label.clone(),
         threads,
+        is_live,
         logs: Vec::new(),
         argv: argv.clone(),
         raw_tail: Vec::new(),
@@ -335,12 +374,15 @@ pub struct ResumeReq {
     pub mux_format: Option<String>,
 }
 
-/// 把 argv 里的 `-M format=xxx` 换成新格式（没有就插在 --del-after-done 之前）。
+/// 把 argv 里的 `-M format=xxx` 换成新格式，保留同一条 -M 里的其他选项
+/// （muxer / bin_path / skip_sub / keep 等）；没有 -M 时插在 --del-after-done 之前。
 fn rewrite_mux_format(argv: &mut Vec<String>, format: &str) {
     let mut out: Vec<String> = Vec::with_capacity(argv.len());
+    let mut existing: Option<String> = None;
     let mut i = 0;
     while i < argv.len() {
         if argv[i] == "-M" && i + 1 < argv.len() {
+            existing.get_or_insert_with(|| argv[i + 1].clone());
             i += 2; // 丢掉原来的 -M 与它的值
             continue;
         }
@@ -348,15 +390,27 @@ fn rewrite_mux_format(argv: &mut Vec<String>, format: &str) {
         i += 1;
     }
     if format != "none" {
+        let value = merge_mux_format(existing.as_deref(), format);
         if let Some(pos) = out.iter().position(|a| a == "--del-after-done") {
-            out.insert(pos, format!("format={format}"));
+            out.insert(pos, value);
             out.insert(pos, "-M".to_string());
         } else {
             out.push("-M".to_string());
-            out.push(format!("format={format}"));
+            out.push(value);
         }
     }
     *argv = out;
+}
+
+fn merge_mux_format(existing: Option<&str>, format: &str) -> String {
+    let mut parts: Vec<String> = existing
+        .unwrap_or("")
+        .split(':')
+        .filter(|s| !s.is_empty() && !s.starts_with("format="))
+        .map(str::to_string)
+        .collect();
+    parts.insert(0, format!("format={format}"));
+    parts.join(":")
 }
 
 pub async fn resume(
@@ -446,6 +500,21 @@ mod tests {
         rewrite_mux_format(&mut argv, "none");
         assert!(!argv.iter().any(|a| a.starts_with("format=")));
         assert!(!argv.contains(&"-M".to_string()));
+    }
+
+    #[test]
+    fn keeps_extended_mux_options_when_switching_format() {
+        use super::rewrite_mux_format as rewrite;
+        let mut argv = vec![
+            "u".into(),
+            "-M".into(),
+            "format=mp4:muxer=mkvmerge:bin_path=/opt/mkvmerge:keep=true".into(),
+            "--del-after-done".into(),
+            "true".into(),
+        ];
+        rewrite(&mut argv, "mkv");
+        assert!(argv.contains(&"format=mkv:muxer=mkvmerge:bin_path=/opt/mkvmerge:keep=true".to_string()));
+        assert_eq!(argv.iter().filter(|a| *a == "-M").count(), 1);
     }
 }
 

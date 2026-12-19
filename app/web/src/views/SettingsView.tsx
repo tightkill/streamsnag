@@ -10,9 +10,15 @@ import type {
   SystemInfo,
 } from '../types'
 import { DirPicker } from '../components/DirPicker'
+import { AdvancedFields } from '../components/AdvancedFields'
+import { withAdvancedDefaults } from '../advanced'
 import { RELEASES_PAGE_URL, inShell, type Updater } from '../updater'
 
-type Section = 'service' | 'download' | 'network' | 'merge' | 'storage' | 'kernel'
+type Section = 'service' | 'download' | 'advanced' | 'network' | 'merge' | 'storage' | 'kernel'
+
+function normalizeSettings(s: Settings): Settings {
+  return { ...s, advanced: withAdvancedDefaults(s.advanced) }
+}
 
 /** 路径太长：只保留末尾两三层，完整路径放 title 里 */
 function shortPath(p: string, keep = 3): string {
@@ -48,6 +54,7 @@ function transferLabel(stage: string): string {
 const SECTIONS: { key: Section; label: string }[] = [
   { key: 'service', label: '服务' },
   { key: 'download', label: '下载' },
+  { key: 'advanced', label: '高级参数' },
   { key: 'network', label: '网络与代理' },
   { key: 'merge', label: '合并与工具' },
   { key: 'storage', label: '存储' },
@@ -91,13 +98,14 @@ export function SettingsView({
   updater,
 }: Props) {
   const [section, setSection] = useState<Section>('service')
-  const [draft, setDraft] = useState<Settings>(settings)
+  const cleanSettings = normalizeSettings(settings)
+  const [draft, setDraft] = useState<Settings>(() => normalizeSettings(settings))
   const [saving, setSaving] = useState(false)
   const [dirOpen, setDirOpen] = useState(false)
 
-  useEffect(() => setDraft(settings), [settings])
+  useEffect(() => setDraft(normalizeSettings(settings)), [settings])
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(settings)
+  const dirty = JSON.stringify(draft) !== JSON.stringify(cleanSettings)
   const patch = (p: Partial<Settings>) => setDraft({ ...draft, ...p })
 
   const save = async () => {
@@ -138,7 +146,7 @@ export function SettingsView({
             </button>
           )}
           {dirty && (
-            <button className="btn ghost" onClick={() => setDraft(settings)} disabled={saving}>
+            <button className="btn ghost" onClick={() => setDraft(cleanSettings)} disabled={saving}>
               撤销
             </button>
           )}
@@ -185,6 +193,7 @@ export function SettingsView({
           {section === 'download' && (
             <DownloadSection draft={draft} patch={patch} onPickDir={() => setDirOpen(true)} />
           )}
+          {section === 'advanced' && <AdvancedSection draft={draft} patch={patch} />}
           {section === 'network' && <NetworkSection draft={draft} patch={patch} />}
           {section === 'merge' && (
             <MergeSection
@@ -530,6 +539,29 @@ function DownloadSection({
           <span className="muted small"> · 打开后 daemon 启动会把未完成任务重新排队</span>
         </span>
       </label>
+    </section>
+  )
+}
+
+/* ---------------- 高级参数 ---------------- */
+function AdvancedSection({
+  draft,
+  patch,
+}: {
+  draft: Settings
+  patch: (p: Partial<Settings>) => void
+}) {
+  const advanced = withAdvancedDefaults(draft.advanced)
+  return (
+    <section className="card">
+      <h2>高级参数默认值</h2>
+      <p className="muted small" style={{ marginBottom: 16 }}>
+        作为新建任务的默认参数，对应 N_m3u8DL-RE 命令行选项；单个任务可在「高级设置」中临时覆盖。
+      </p>
+      <AdvancedFields
+        value={advanced}
+        onChange={(p) => patch({ advanced: { ...advanced, ...p } })}
+      />
     </section>
   )
 }

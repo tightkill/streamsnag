@@ -12,19 +12,23 @@ interface Props {
 
 const icons = {
   tasks: (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-      <path d="M2.5 4h11M2.5 8h11M2.5 12h7" strokeLinecap="round" />
+    <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <rect x="2.2" y="3" width="13.6" height="12" rx="3" />
+      <path d="M6 7.2h6M6 10.6h4" strokeLinecap="round" />
     </svg>
   ),
   new: (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
       <path d="M8 3v10M3 8h10" strokeLinecap="round" />
     </svg>
   ),
   settings: (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
-      <circle cx="8" cy="8" r="2.2" />
-      <path d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" strokeLinecap="round" />
+    <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <circle cx="9" cy="9" r="2.4" />
+      <path
+        d="M9 1.8v1.8M9 14.4v1.8M1.8 9h1.8M14.4 9h1.8M3.9 3.9l1.3 1.3M12.8 12.8l1.3 1.3M14.1 3.9l-1.3 1.3M5.2 12.8l-1.3 1.3"
+        strokeLinecap="round"
+      />
     </svg>
   ),
 }
@@ -42,10 +46,15 @@ export function Sidebar({
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="mark">N</div>
+        <div className="mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <path d="M10 3.2v8.2m0 0L6.6 8M10 11.4L13.4 8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M4.2 13.2c1.6 1.5 3.6 2.3 5.8 2.3s4.2-.8 5.8-2.3" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+          </svg>
+        </div>
         <div>
           <div className="name">拾流</div>
-          <div className="sub">StreamSnag · 本地下载器</div>
+          <div className="sub">StreamSnag</div>
         </div>
       </div>
 
@@ -54,6 +63,7 @@ export function Sidebar({
         <span>新建任务</span>
       </button>
 
+      <div className="nav-label">工作台</div>
       <button
         className={`nav-item${view === 'tasks' ? ' active' : ''}`}
         onClick={() => onNavigate('tasks')}
@@ -78,9 +88,10 @@ export function Sidebar({
           <span className={`svc-dot${daemonOnline ? ' on' : ' off'}`} />
           {daemonOnline ? '服务在线' : '服务离线'}
         </div>
-        内核 {kernelVersion ? kernelVersion.split('+')[0] : '未就绪'}
-        <br />
-        v{version}
+        <div className="foot-meta">
+          <span>内核 {kernelVersion ? kernelVersion.split('+')[0] : '未就绪'}</span>
+          <span>v{version}</span>
+        </div>
       </div>
     </aside>
   )

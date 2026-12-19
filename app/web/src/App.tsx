@@ -316,6 +316,46 @@ export default function App() {
     }
   }
 
+  const runBatch = useCallback(
+    async (
+      ids: string[],
+      fn: (id: string) => Promise<unknown>,
+      label: string,
+      after?: () => void,
+    ) => {
+      if (ids.length === 0) return
+      const results = await Promise.allSettled(ids.map((id) => fn(id)))
+      const rejected = results.filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected',
+      )
+      const ok = ids.length - rejected.length
+      if (rejected.length === 0) {
+        notify(`${label} ${ok} 个任务`)
+      } else {
+        const reason = (rejected[0].reason as Error)?.message || '未知错误'
+        notify(`${label} ${ok} 个，${rejected.length} 个失败：${reason}`)
+      }
+      after?.()
+      await loadJobs()
+    },
+    [loadJobs, notify],
+  )
+
+  const onBatchPause = useCallback(
+    (ids: string[]) => runBatch(ids, (id) => api.cancelJob(id), '已暂停'),
+    [runBatch],
+  )
+
+  const onBatchResume = useCallback(
+    (ids: string[]) => runBatch(ids, (id) => api.resumeJob(id), '已继续'),
+    [runBatch],
+  )
+
+  const onBatchDelete = useCallback(
+    (ids: string[]) => runBatch(ids, (id) => api.deleteJob(id), '已移除', loadSystem),
+    [runBatch, loadSystem],
+  )
+
   const onReveal = async (id: string) => {
     try {
       await api.revealJob(id)
@@ -406,6 +446,9 @@ export default function App() {
             onDelete={onDelete}
             onReveal={onReveal}
             onClearLogs={onClearLogs}
+            onBatchPause={onBatchPause}
+            onBatchResume={onBatchResume}
+            onBatchDelete={onBatchDelete}
           />
         )}
 

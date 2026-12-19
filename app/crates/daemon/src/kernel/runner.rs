@@ -302,6 +302,13 @@ fn finalize(state: &AppState, job_id: &str, code: i32) {
     };
 
     let next = decide_state(code, canceled, !outputs.is_empty());
+    // 实时合并/边录边删分片时，进度统计可能没累计到最终体积；
+    // 完成时用产物文件大小兜底，避免卡片显示 0B / 0B。
+    let output_bytes: u64 = outputs
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
 
     state.update_job(job_id, |job| {
         job.state = next.to_string();
@@ -311,6 +318,7 @@ fn finalize(state: &AppState, job_id: &str, code: i32) {
         job.outputs = outputs.clone();
 
         if next == "done" {
+            job.bytes = job.bytes.max(output_bytes);
             job.percent = 100.0;
             // 估算分母可能略低于实际落盘量，完成时以实际值兜底，
             // 免得任务完成后仍显示「200MB / 14MB」这种自相矛盾的数字。

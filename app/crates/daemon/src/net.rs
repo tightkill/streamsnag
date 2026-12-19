@@ -29,6 +29,36 @@ pub fn proxy_url_for(url: &str, settings: &Settings) -> (Option<String>, String)
     }
 }
 
+/// 按已解析好的 Choice 构造带代理的 agent（用于解析阶段补充抓取播放列表等）。
+pub fn agent_for_choice(url: &str, choice: &Choice) -> ureq::Agent {
+    agent_for_choice_timeout(url, choice, std::time::Duration::from_secs(15))
+}
+
+/// 同上，但可指定整体超时（在线播放拉取分片等耗时操作需要更长超时）。
+pub fn agent_for_choice_timeout(
+    url: &str,
+    choice: &Choice,
+    timeout: std::time::Duration,
+) -> ureq::Agent {
+    let scheme = if url.starts_with("http://") { "http" } else { "https" };
+    let proxy_url = match choice {
+        Choice::Direct => None,
+        Choice::Custom { url } => Some(url.clone()),
+        Choice::System => system_proxy(scheme),
+    };
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(8))
+        .timeout(timeout)
+        .redirects(5)
+        .user_agent(concat!("nm3u8dl-daemon/", env!("CARGO_PKG_VERSION")));
+    if let Some(p) = proxy_url {
+        if let Ok(proxy) = ureq::Proxy::new(&p) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build()
+}
+
 /// 按设置解析 URL 的出口，并构造带代理的 agent。
 pub fn endpoint_for(url: &str, settings: &Settings) -> Endpoint {
     let resolved = proxy::resolve(url, settings);
