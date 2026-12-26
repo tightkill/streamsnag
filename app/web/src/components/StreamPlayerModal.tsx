@@ -7,6 +7,8 @@ interface Props {
   url: string
   title?: string
   tracks?: PlayTrack[]
+  /** online = 解析页在线预览；job = 任务边下边播（本地分片优先，缺失回源） */
+  source?: 'online' | 'job'
   onClose: () => void
 }
 
@@ -35,7 +37,7 @@ async function readHttpError(res: Response): Promise<string> {
  * 播放前先用同源 fetch 预检播放列表，把 401/403/502 等真实错误展示出来，
  * 同时避免依赖 WKWebView 媒体加载器携带鉴权 Cookie 的不确定性。
  */
-export function StreamPlayerModal({ url, title, tracks, onClose }: Props) {
+export function StreamPlayerModal({ url, title, tracks, source = 'online', onClose }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const engineRef = useRef<Engine>('')
   const [attempt, setAttempt] = useState(0)
@@ -116,7 +118,12 @@ export function StreamPlayerModal({ url, title, tracks, onClose }: Props) {
       if (mseSupported && HlsCtor) {
         engineRef.current = 'hls'
         setEngine('hls')
-        const h = new HlsCtor({ enableWorker: true, backBufferLength: 90 })
+        const h = new HlsCtor({
+          enableWorker: true,
+          backBufferLength: 90,
+          // 回源拉取 + 解密可能略慢于单纯代理，给分片请求留足超时
+          fragLoadingTimeOut: 60000,
+        })
         hls = h
         let mediaRecovered = false
         h.on(HlsCtor.Events.ERROR, (_evt, data) => {
@@ -196,9 +203,11 @@ export function StreamPlayerModal({ url, title, tracks, onClose }: Props) {
     setPhase('error')
   }
 
+  const modeLabel = source === 'job' ? '边下边播' : '在线播放'
+
   return (
     <Modal
-      title={title ? `在线播放 · ${title}` : '在线播放'}
+      title={title ? `${modeLabel} · ${title}` : modeLabel}
       onClose={onClose}
       wide
     >
@@ -229,7 +238,9 @@ export function StreamPlayerModal({ url, title, tracks, onClose }: Props) {
           </p>
         ) : (
           <p className="faint small" style={{ marginTop: 10 }}>
-            流经本机 daemon 代理播放，沿用本次解析的 Cookie / Referer / UA 与代理出口。
+            {source === 'job'
+              ? '已下载分片优先从本地读取，未下载部分自动回源（加密流由本机解密）。'
+              : '流经本机 daemon 代理播放，沿用本次解析的 Cookie / Referer / UA 与代理出口。'}
             播放器：{engine === 'hls' ? '内置 hls.js' : '系统原生 HLS'}
           </p>
         )}

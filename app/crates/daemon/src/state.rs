@@ -1,5 +1,5 @@
 use crate::config::{resolve_kernel, AppConfig};
-use crate::model::{JobView, LogLine, SegmentDto, StreamDto};
+use crate::model::{JobView, LogLine, PlayTrack, SegmentDto, StreamDto};
 use crate::settings::Settings;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -47,6 +47,23 @@ pub struct PlaySession {
     pub created_at: u64,
 }
 
+/// 任务内「边下边播」会话：解析结果来自任务工作目录的 meta_selected.json，
+/// 播放时已下载分片读本地、缺失分片回源（必要时 AES-128 解密）。
+#[derive(Clone)]
+pub struct JobPlaySession {
+    pub job_id: String,
+    pub tracks: Vec<PlayTrack>,
+    /// 创建任务时选中的轨道 URL，用来把探针残留的 meta_selected 过滤成实际下载的轨道
+    pub selected_urls: Vec<String>,
+    pub headers: Vec<String>,
+    pub agent: Arc<ureq::Agent>,
+    pub work_dir: PathBuf,
+    /// 上游拉取（live/字幕）或解密使用的请求头与出口
+    pub live: bool,
+    pub meta_mtime: Option<SystemTime>,
+    pub created_at: u64,
+}
+
 pub struct JobRecord {
     pub id: String,
     pub url: String,
@@ -69,6 +86,8 @@ pub struct JobRecord {
     pub threads: u32,
     /// 直播录制任务（进度无固定总量，展示上不显示百分比/ETA）
     pub is_live: bool,
+    /// 创建任务时勾选的轨道 URL，边下边播据此过滤/等待内核写出对应的 meta_selected
+    pub selected_urls: Vec<String>,
     pub logs: Vec<LogLine>,
     /// 本次运行的完整 argv（不含程序路径），续传时原样重跑。
     pub argv: Vec<String>,
@@ -176,6 +195,7 @@ impl JobRecord {
             proxy: p.proxy,
             threads: p.threads,
             is_live: p.is_live,
+            selected_urls: p.selected_urls,
             logs: p.logs,
             argv: p.argv,
             raw_tail: Vec::new(),
@@ -194,6 +214,8 @@ pub struct AppState {
     pub probes: Arc<Mutex<HashMap<String, ProbeRecord>>>,
     /// 在线播放会话：按 playId 保存选中轨道、请求头与代理出口
     pub plays: Arc<Mutex<HashMap<String, PlaySession>>>,
+    /// 任务内边下边播会话：按 jobId 保存轨道时间轴、请求头与上游连接池
+    pub job_plays: Arc<Mutex<HashMap<String, Arc<JobPlaySession>>>>,
     /// 正在执行中的解析 id：clean_tmp 必须跳过这些 probe 目录，
     /// 否则会把内核正在写的 meta.json / raw.m3u8 删掉。
     pub probing: Arc<Mutex<HashSet<String>>>,
@@ -232,6 +254,7 @@ impl AppState {
             jobs: Arc::new(Mutex::new(restored)),
             probes: Arc::new(Mutex::new(HashMap::new())),
             plays: Arc::new(Mutex::new(HashMap::new())),
+            job_plays: Arc::new(Mutex::new(HashMap::new())),
             probing: Arc::new(Mutex::new(HashSet::new())),
             kernel: Arc::new(Mutex::new(KernelStatus { path, version })),
             settings: Arc::new(Mutex::new(settings_loaded)),

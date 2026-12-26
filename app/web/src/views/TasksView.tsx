@@ -13,6 +13,7 @@ interface Props {
   onDelete: (id: string) => void
   onReveal: (id: string) => void
   onClearLogs: (id: string) => void
+  onPlayJob: (id: string) => void
   onBatchPause: (ids: string[]) => Promise<void>
   onBatchResume: (ids: string[]) => Promise<void>
   onBatchDelete: (ids: string[]) => Promise<void>
@@ -56,6 +57,7 @@ export function TasksView({
   onDelete,
   onReveal,
   onClearLogs,
+  onPlayJob,
   onBatchPause,
   onBatchResume,
   onBatchDelete,
@@ -286,6 +288,7 @@ export function TasksView({
               onDelete={onDelete}
               onReveal={onReveal}
               onClearLogs={onClearLogs}
+              onPlay={onPlayJob}
             />
           ))}
         </div>

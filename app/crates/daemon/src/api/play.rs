@@ -154,7 +154,7 @@ fn find_stream<'a>(session: &'a PlaySession, id: &str) -> Option<&'a StreamDto> 
         .find(|s| s.id == id)
 }
 
-fn escape_attr(s: &str) -> String {
+pub(crate) fn escape_attr(s: &str) -> String {
     s.replace('"', "'").replace(['\r', '\n'], " ")
 }
 
@@ -246,11 +246,11 @@ pub fn url_encode(input: &str) -> String {
     out
 }
 
-fn proxy_resource_url(play_id: &str, abs: &str) -> String {
-    format!("/api/play/{play_id}/resource?u={}", url_encode(abs))
+fn proxy_resource_url(prefix: &str, abs: &str) -> String {
+    format!("{prefix}/resource?u={}", url_encode(abs))
 }
 
-fn rewrite_uri_attr(line: &str, base_url: &str, play_id: &str) -> String {
+fn rewrite_uri_attr(line: &str, base_url: &str, prefix: &str) -> String {
     let Some(idx) = line.find("URI=\"") else {
         return line.to_string();
     };
@@ -264,13 +264,19 @@ fn rewrite_uri_attr(line: &str, base_url: &str, play_id: &str) -> String {
     format!(
         "{}{}{}",
         &line[..start],
-        proxy_resource_url(play_id, &abs),
+        proxy_resource_url(prefix, &abs),
         &rest[end..]
     )
 }
 
 /// 重写媒体播放列表：分片 URI、KEY URI、MAP URI 全部指向本地代理。
 pub fn rewrite_media_playlist(text: &str, base_url: &str, play_id: &str) -> String {
+    let prefix = format!("/api/play/{play_id}");
+    rewrite_media_playlist_base(text, base_url, &prefix)
+}
+
+/// 同 [`rewrite_media_playlist`]，但代理前缀可指定（在线播放 / 任务边下边播共用）。
+pub(crate) fn rewrite_media_playlist_base(text: &str, base_url: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(text.len() * 2);
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r');
@@ -281,14 +287,14 @@ pub fn rewrite_media_playlist(text: &str, base_url: &str, play_id: &str) -> Stri
         }
         if trimmed.starts_with('#') {
             if trimmed.contains("URI=\"") {
-                out.push_str(&rewrite_uri_attr(trimmed, base_url, play_id));
+                out.push_str(&rewrite_uri_attr(trimmed, base_url, prefix));
             } else {
                 out.push_str(line);
             }
             out.push('\n');
         } else {
             let abs = crate::hls::resolve_url(base_url, trimmed);
-            out.push_str(&proxy_resource_url(play_id, &abs));
+            out.push_str(&proxy_resource_url(prefix, &abs));
             out.push('\n');
         }
     }
@@ -350,15 +356,15 @@ pub struct ResourceQuery {
     pub u: String,
 }
 
-struct Fetched {
-    status: u16,
-    content_type: Option<String>,
-    content_range: Option<String>,
-    accept_ranges: Option<String>,
-    body: Vec<u8>,
+pub(crate) struct Fetched {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub content_range: Option<String>,
+    pub accept_ranges: Option<String>,
+    pub body: Vec<u8>,
 }
 
-fn retry_tls<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn retry_tls<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
     let mut last = String::new();
     for _ in 0..3 {
         match f() {
@@ -382,7 +388,7 @@ fn retry_tls<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
     Err(last)
 }
 
-fn fetch_resource(
+pub(crate) fn fetch_resource(
     agent: &ureq::Agent,
     url: &str,
     headers: &[String],

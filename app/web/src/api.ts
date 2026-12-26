@@ -97,6 +97,12 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
+  createJobPlay: (id: string) =>
+    req<{ jobId: string; url: string; tracks?: PlayTrack[]; live: boolean }>(
+      `/api/jobs/${encodeURIComponent(id)}/play`,
+      { method: 'POST' },
+    ),
+
   createJob: (input: CreateJobInput) =>
     req<{ jobId: string; saveName: string }>('/api/jobs', {
       method: 'POST',

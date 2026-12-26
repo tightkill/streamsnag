@@ -33,6 +33,45 @@ pub struct StreamDto {
     pub selector: String,
 }
 
+/// 内核 meta_selected.json 里的原始分片信息（含回源解密所需的 Key/IV）。
+/// 不直接序列化给前端，只供任务内「边下边播」使用。
+#[derive(Debug, Clone)]
+pub struct PlaySegment {
+    /// 内核分片序号：普通分片 >= 0，fMP4 init 段为 -1
+    pub index: i64,
+    pub duration: f64,
+    pub url: String,
+    /// 字节区间（fMP4 / BYTERANGE 分片），StopRange 为闭区间
+    pub start_range: Option<u64>,
+    pub stop_range: Option<u64>,
+    /// 非 NONE 的加密方式，例如 AES_128
+    pub encryption: Option<String>,
+    pub key_b64: Option<String>,
+    pub iv_b64: Option<String>,
+}
+
+/// 一条已选轨道的完整播放信息（来自任务工作目录的 meta_selected.json）。
+#[derive(Debug, Clone)]
+pub struct PlayTrack {
+    /// 在 meta_selected.json 数组里的原始位置，同时也是内核临时分片目录的前缀序号
+    pub index: usize,
+    /// 播放列表里的稳定标识：v0/a0/a1/s0…
+    pub id: String,
+    /// video | audio | subtitle
+    pub kind: String,
+    pub resolution: Option<String>,
+    pub bandwidth: Option<u64>,
+    pub codecs: Option<String>,
+    pub language: Option<String>,
+    pub name: Option<String>,
+    pub channels: Option<String>,
+    pub url: String,
+    pub is_live: bool,
+    pub target_duration: Option<f64>,
+    pub init: Option<PlaySegment>,
+    pub segments: Vec<PlaySegment>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentDto {

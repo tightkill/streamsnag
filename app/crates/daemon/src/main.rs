@@ -2,6 +2,7 @@ mod api;
 mod app_mode;
 mod auth;
 mod config;
+mod decrypt;
 mod error;
 mod hls;
 mod kernel;

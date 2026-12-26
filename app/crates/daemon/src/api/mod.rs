@@ -9,6 +9,7 @@ pub mod events;
 pub mod ffmpeg;
 pub mod fsbrowse;
 pub mod health;
+pub mod jobplay;
 pub mod jobs;
 pub mod kernels;
 pub mod onboarding;
@@ -93,6 +94,11 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}/resume", post(jobs::resume))
         .route("/jobs/{id}/reveal", post(jobs::reveal))
         .route("/jobs/{id}/logs/clear", post(jobs::clear_logs))
+        .route("/jobs/{id}/play", post(jobplay::create))
+        .route("/jobs/{id}/play/index.m3u8", get(jobplay::index))
+        .route("/jobs/{id}/play/media/{track}", get(jobplay::media))
+        .route("/jobs/{id}/play/seg/{track}/{index}", get(jobplay::segment))
+        .route("/jobs/{id}/play/resource", get(jobplay::resource))
         .route("/fs", get(fsbrowse::list))
         .route("/kernels", get(kernels::list))
         .route("/kernels/check", post(kernels::check))

@@ -80,6 +80,7 @@ interface Props {
   onDelete: (id: string) => void
   onReveal: (id: string) => void
   onClearLogs: (id: string) => void
+  onPlay: (id: string) => void
 }
 
 export function TaskCard({
@@ -91,6 +92,7 @@ export function TaskCard({
   onDelete,
   onReveal,
   onClearLogs,
+  onPlay,
 }: Props) {
   const [showLogs, setShowLogs] = useState(false)
   const active = ACTIVE.includes(job.state)
@@ -142,6 +144,15 @@ export function TaskCard({
             </div>
           </div>
           <div className="task-actions">
+            {job.state !== 'done' && (
+              <button
+                className="btn small"
+                onClick={() => onPlay(job.id)}
+                title="边下边播：本地已下载分片优先，未下载部分自动回源"
+              >
+                边下边播
+              </button>
+            )}
             {job.canResume && (
               <button className="btn primary small" onClick={() => onResume(job.id)}>
                 继续

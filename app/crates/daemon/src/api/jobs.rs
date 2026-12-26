@@ -102,6 +102,12 @@ pub async fn create(
     if video.is_empty() && audio.is_empty() && subtitle.is_empty() {
         return Err(ApiError::BadRequest("至少要选择一条轨道".into()));
     }
+    let selected_urls: Vec<String> = video
+        .iter()
+        .chain(audio.iter())
+        .chain(subtitle.iter())
+        .map(|s| s.url.clone())
+        .collect();
     let is_live = probe_is_live
         || video
             .iter()
@@ -207,6 +213,7 @@ pub async fn create(
         proxy: proxy_label.clone(),
         threads,
         is_live,
+        selected_urls,
         logs: Vec::new(),
         argv: argv.clone(),
         raw_tail: Vec::new(),
@@ -300,6 +307,9 @@ pub async fn delete(State(st): State<AppState>, Path(id): Path<String>) -> ApiRe
         None => return Err(ApiError::NotFound(format!("任务 {id} 不存在"))),
     };
     let _ = crate::store::remove(&st.cfg.jobs_dir(), &id);
+    if let Ok(mut plays) = st.job_plays.lock() {
+        plays.remove(&id);
+    }
     // 终态任务：连临时分片目录一起清掉，把磁盘还回去；
     // 非终态（interrupted 等）只删记录，保留分片以便继续。
     let terminal = matches!(job.state.as_str(), "done" | "failed" | "canceled");

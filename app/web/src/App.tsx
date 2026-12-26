@@ -5,6 +5,7 @@ import type {
   Health,
   JobView,
   OnboardingStatus,
+  PlayTrack,
   ServerEvent,
   Settings,
   SystemInfo,
@@ -15,6 +16,7 @@ import { SettingsView } from './views/SettingsView'
 import { NewTaskForm } from './views/NewTaskForm'
 import { OnboardingView } from './views/OnboardingView'
 import { Modal } from './components/Modal'
+import { StreamPlayerModal } from './components/StreamPlayerModal'
 import { inShell, relaunchApp, useUpdater } from './updater'
 
 type View = 'tasks' | 'settings'
@@ -32,6 +34,13 @@ export default function App() {
   const [view, setView] = useState<View>('tasks')
   const [newOpen, setNewOpen] = useState(false)
   const [newSeed, setNewSeed] = useState<NewTaskSeed | null>(null)
+  /** 任务级边下边播播放器（URL 指向 /api/jobs/{id}/play） */
+  const [jobPlaying, setJobPlaying] = useState<{
+    jobId: string
+    url: string
+    title?: string
+    tracks?: PlayTrack[]
+  } | null>(null)
   const [jobs, setJobs] = useState<JobView[]>([])
   const [health, setHealth] = useState<Health | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -61,6 +70,18 @@ export default function App() {
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(''), 2600)
   }, [])
+
+  const openJobPlay = useCallback(
+    async (jobId: string, title?: string) => {
+      try {
+        const res = await api.createJobPlay(jobId)
+        setJobPlaying({ jobId, url: res.url, title, tracks: res.tracks })
+      } catch (e) {
+        notify((e as Error).message)
+      }
+    },
+    [notify],
+  )
 
   const loadJobs = useCallback(async () => {
     setLoading(true)
@@ -446,6 +467,12 @@ export default function App() {
             onDelete={onDelete}
             onReveal={onReveal}
             onClearLogs={onClearLogs}
+            onPlayJob={(id) => {
+              const job = jobs.find((j) => j.id === id)
+              const title =
+                job?.outputs[0]?.split('/').pop() || job?.saveName || undefined
+              void openJobPlay(id, title)
+            }}
             onBatchPause={onBatchPause}
             onBatchResume={onBatchResume}
             onBatchDelete={onBatchDelete}
@@ -505,8 +532,25 @@ export default function App() {
               setView('tasks')
               loadJobs()
             }}
+            onPlayCreated={(jobId, title) => {
+              setNewOpen(false)
+              setNewSeed(null)
+              setView('tasks')
+              loadJobs()
+              void openJobPlay(jobId, title)
+            }}
           />
         </Modal>
+      )}
+
+      {jobPlaying && (
+        <StreamPlayerModal
+          url={jobPlaying.url}
+          title={jobPlaying.title}
+          tracks={jobPlaying.tracks}
+          source="job"
+          onClose={() => setJobPlaying(null)}
+        />
       )}
 
       {restartOpen && updater.state.phase === 'ready' && (

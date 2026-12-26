@@ -37,6 +37,9 @@ pub struct PersistedJob {
     /// 直播录制任务（老 job.json 缺字段时按点播处理）
     #[serde(default)]
     pub is_live: bool,
+    /// 创建任务时勾选的轨道 URL（老 job.json 缺字段时为空，按 meta_selected 全量播放）
+    #[serde(default)]
+    pub selected_urls: Vec<String>,
     /// 完整 argv（不含程序路径）。续传靠它原样重跑，所以必须持久化。
     #[serde(default)]
     pub argv: Vec<String>,
@@ -65,6 +68,7 @@ impl From<&JobRecord> for PersistedJob {
             proxy: job.proxy.clone(),
             threads: job.threads,
             is_live: job.is_live,
+            selected_urls: job.selected_urls.clone(),
             argv: job.argv.clone(),
             logs: job.logs.iter().rev().take(200).rev().cloned().collect(),
         }

@@ -1,4 +1,4 @@
-use crate::model::{SegmentDto, StreamDto};
+use crate::model::{PlaySegment, PlayTrack, SegmentDto, StreamDto};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -158,6 +158,133 @@ pub fn parse_meta(path: &Path) -> Result<Vec<StreamDto>> {
         });
     }
     Ok(out)
+}
+
+/// 读取 meta_selected.json，按数组顺序解析出每条轨道及其完整分片信息。
+///
+/// 数组顺序与内核临时分片目录的数字前缀一一对应（视频 0、音频 1、字幕 2…），
+/// 因此这里的 `index` 不能过滤或重排。
+pub fn parse_play_tracks_file(path: &Path) -> Option<Vec<PlayTrack>> {
+    let raw = fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&raw);
+    let tracks = parse_play_tracks(&text);
+    if tracks.is_empty() {
+        None
+    } else {
+        Some(tracks)
+    }
+}
+
+pub fn parse_play_tracks(text: &str) -> Vec<PlayTrack> {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out: Vec<PlayTrack> = Vec::new();
+    let mut counters: HashMap<String, usize> = HashMap::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let url = str_field(item, "Url").unwrap_or_default();
+        if url.is_empty() {
+            continue;
+        }
+        let kind = classify(item).to_string();
+        let ordinal = *counters.entry(kind.clone()).or_insert(0);
+        counters.insert(kind.clone(), ordinal + 1);
+        let prefix = match kind.as_str() {
+            "video" => "v",
+            "audio" => "a",
+            _ => "s",
+        };
+        let playlist = item.get("Playlist");
+        let is_live = playlist
+            .and_then(|p| p.get("IsLive"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let target_duration = playlist
+            .and_then(|p| p.get("TargetDuration"))
+            .and_then(|v| v.as_f64())
+            .filter(|v| *v > 0.0);
+        let init = playlist
+            .and_then(|p| p.get("MediaInit"))
+            .and_then(parse_play_segment);
+        let mut segments = Vec::new();
+        if let Some(parts) = playlist
+            .and_then(|p| p.get("MediaParts"))
+            .and_then(|v| v.as_array())
+        {
+            for part in parts {
+                if let Some(segs) = part.get("MediaSegments").and_then(|v| v.as_array()) {
+                    for seg in segs {
+                        if let Some(ps) = parse_play_segment(seg) {
+                            segments.push(ps);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(PlayTrack {
+            index: idx,
+            id: format!("{prefix}{ordinal}"),
+            kind,
+            resolution: str_field(item, "Resolution").filter(|s| !s.is_empty()),
+            bandwidth: num_field(item, "Bandwidth").map(|v| v as u64),
+            codecs: str_field(item, "Codecs").filter(|s| !s.is_empty()),
+            language: str_field(item, "Language").filter(|s| !s.is_empty()),
+            name: str_field(item, "Name").filter(|s| !s.is_empty()),
+            channels: str_field(item, "Channels").filter(|s| !s.is_empty()),
+            url,
+            is_live,
+            target_duration,
+            init,
+            segments,
+        });
+    }
+    out
+}
+
+fn parse_play_segment(item: &Value) -> Option<PlaySegment> {
+    let url = item.get("Url").and_then(|v| v.as_str())?.to_string();
+    if url.is_empty() {
+        return None;
+    }
+    let index = item.get("Index").and_then(|v| v.as_i64()).unwrap_or(0);
+    let duration = item.get("Duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let start_range = item.get("StartRange").and_then(|v| v.as_u64());
+    let stop_range = item.get("StopRange").and_then(|v| v.as_u64());
+    let enc = item.get("EncryptInfo");
+    let method = enc
+        .and_then(|e| e.get("Method"))
+        .and_then(|v| v.as_str())
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("NONE"))
+        .map(str::to_string);
+    let is_encrypted = item
+        .get("IsEncrypted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let encryption = method.or_else(|| is_encrypted.then(|| "UNKNOWN".to_string()));
+    let key_b64 = enc
+        .and_then(|e| e.get("Key"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let iv_b64 = enc
+        .and_then(|e| e.get("IV"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    Some(PlaySegment {
+        index,
+        duration,
+        url,
+        start_range,
+        stop_range: stop_range.filter(|stop| start_range.map(|start| *stop >= start).unwrap_or(true)),
+        encryption,
+        key_b64,
+        iv_b64,
+    })
 }
 
 fn strip_bom(raw: &[u8]) -> &[u8] {

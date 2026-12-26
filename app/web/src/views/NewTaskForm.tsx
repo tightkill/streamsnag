@@ -11,6 +11,8 @@ import { parseCurl } from '../curl'
 interface Props {
   settings?: Settings | null
   onCreated: () => void
+  /** 创建任务后立即打开边下边播（由 App 接管播放器弹窗） */
+  onPlayCreated?: (jobId: string, title?: string) => void
   toast: (msg: string) => void
   /** Deep link 预填的链接 */
   initialUrl?: string
@@ -29,7 +31,7 @@ function looksLikeStreamUrl(s: string): boolean {
 const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15'
 
-export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile }: Props) {
+export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initialUrl, localFile }: Props) {
   const [url, setUrl] = useState(initialUrl ?? '')
   const [headersText, setHeadersText] = useState('')
   const [advanced, setAdvanced] = useState(false)
@@ -230,34 +232,64 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
     }
   }
 
+  const buildJobReq = () => {
+    if (!probe) return null
+    const ext = muxFormat === 'mkv' ? 'mkv' : muxFormat === 'mp4' ? 'mp4' : 'ts'
+    const typed = fileName.trim()
+    const name = typed
+      ? /\.[a-z0-9]{2,5}$/i.test(typed)
+        ? typed
+        : `${typed}.${ext}`
+      : probe.saveName
+    return {
+      url: probe.url,
+      probeId: probe.probeId,
+      saveDir,
+      saveName: name,
+      headers,
+      video: selection.video,
+      audio: selection.audio,
+      subtitle: selection.subtitle,
+      proxy: proxyMode,
+      advanced: advOpts,
+    }
+  }
+
   const start = async () => {
-    if (!probe) return
+    const input = buildJobReq()
+    if (!input) return
     setStarting(true)
     setError('')
     try {
-      const ext = muxFormat === 'mkv' ? 'mkv' : muxFormat === 'mp4' ? 'mp4' : 'ts'
-      const typed = fileName.trim()
-      const name = typed
-        ? /\.[a-z0-9]{2,5}$/i.test(typed)
-          ? typed
-          : `${typed}.${ext}`
-        : probe.saveName
-      const res = await api.createJob({
-        url: probe.url,
-        probeId: probe.probeId,
-        saveDir,
-        saveName: name,
-        headers,
-        video: selection.video,
-        audio: selection.audio,
-        subtitle: selection.subtitle,
-        proxy: proxyMode,
-        advanced: advOpts,
-      })
+      const res = await api.createJob(input)
       toast(`已加入队列：${res.saveName}`)
       setProbe(null)
       setUrl('')
       onCreated()
+    } catch (e) {
+      const msg = (e as Error).message
+      setError(msg)
+      toast(msg)
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const startAndPlay = async () => {
+    const input = buildJobReq()
+    if (!input) return
+    setStarting(true)
+    setError('')
+    try {
+      const res = await api.createJob(input)
+      toast(`已加入队列并开始播放：${res.saveName}`)
+      if (onPlayCreated) {
+        onPlayCreated(res.jobId, res.saveName)
+      } else {
+        setProbe(null)
+        setUrl('')
+        onCreated()
+      }
     } catch (e) {
       const msg = (e as Error).message
       setError(msg)
@@ -552,6 +584,14 @@ export function NewTaskForm({ settings, onCreated, toast, initialUrl, localFile 
               title="使用系统原生 HLS 播放器在线预览"
             >
               {playLoading ? '准备播放…' : '在线播放'}
+            </button>
+            <button
+              className="btn"
+              onClick={() => void startAndPlay()}
+              disabled={starting || selectedCount === 0 || !saveDir || playableCount === 0}
+              title="开始下载并立即播放：已下载分片读本地，未下载部分自动回源"
+            >
+              {starting ? '提交中…' : '边下边播'}
             </button>
             <button
               className="btn primary"
