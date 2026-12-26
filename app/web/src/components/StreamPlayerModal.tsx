@@ -12,6 +12,14 @@ interface Props {
   onClose: () => void
 }
 
+interface SurfaceProps {
+  url: string
+  tracks?: PlayTrack[]
+  source?: 'online' | 'job'
+  /** modal = 弹窗内嵌；window = 独立播放窗口占满内容区 */
+  variant?: 'modal' | 'window'
+}
+
 type Phase = 'checking' | 'ready' | 'error'
 type Engine = '' | 'hls' | 'native'
 
@@ -33,11 +41,13 @@ async function readHttpError(res: Response): Promise<string> {
 }
 
 /**
- * 在线播放器：优先使用内置 hls.js（MSE），不可用时回退原生 HLS。
+ * 播放器主体：优先使用内置 hls.js（MSE），不可用时回退原生 HLS。
  * 播放前先用同源 fetch 预检播放列表，把 401/403/502 等真实错误展示出来，
  * 同时避免依赖 WKWebView 媒体加载器携带鉴权 Cookie 的不确定性。
+ *
+ * 弹窗（主窗口内）与独立播放窗口共用这一份逻辑。
  */
-export function StreamPlayerModal({ url, title, tracks, source = 'online', onClose }: Props) {
+export function PlayerSurface({ url, tracks, source = 'online', variant = 'modal' }: SurfaceProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const engineRef = useRef<Engine>('')
   const [attempt, setAttempt] = useState(0)
@@ -203,48 +213,51 @@ export function StreamPlayerModal({ url, title, tracks, source = 'online', onClo
     setPhase('error')
   }
 
-  const modeLabel = source === 'job' ? '边下边播' : '在线播放'
+  const isWindow = variant === 'window'
 
   return (
-    <Modal
-      title={title ? `${modeLabel} · ${title}` : modeLabel}
-      onClose={onClose}
-      wide
-    >
-      <div className="player-wrap">
-        <video
-          key={attempt}
-          ref={videoRef}
-          className="player-video"
-          hidden={!!error}
-          controls
-          autoPlay
-          playsInline
-          onError={onVideoError}
-        />
-        {error ? (
-          <>
-            <p className="notice player-error">{error}</p>
-            <div className="row" style={{ marginTop: 10, gap: 8 }}>
-              <button className="btn small" onClick={() => setAttempt((a) => a + 1)}>
-                重试
-              </button>
-              <span className="faint small">如仍失败，可关闭后重新解析链接，或直接开始下载</span>
-            </div>
-          </>
-        ) : phase === 'checking' ? (
-          <p className="faint small" style={{ marginTop: 10 }}>
-            正在检查播放列表并初始化播放器…
-          </p>
-        ) : (
-          <p className="faint small" style={{ marginTop: 10 }}>
-            {source === 'job'
-              ? '已下载分片优先从本地读取，未下载部分自动回源（加密流由本机解密）。'
-              : '流经本机 daemon 代理播放，沿用本次解析的 Cookie / Referer / UA 与代理出口。'}
-            播放器：{engine === 'hls' ? '内置 hls.js' : '系统原生 HLS'}
-          </p>
-        )}
-      </div>
+    <div className={`player-wrap${isWindow ? ' player-wrap-window' : ''}`}>
+      <video
+        key={attempt}
+        ref={videoRef}
+        className={`player-video${isWindow ? ' player-video-window' : ''}`}
+        hidden={!!error}
+        controls
+        autoPlay
+        playsInline
+        onError={onVideoError}
+      />
+      {error ? (
+        <>
+          <p className="notice player-error">{error}</p>
+          <div className="row" style={{ marginTop: 10, gap: 8 }}>
+            <button className="btn small" onClick={() => setAttempt((a) => a + 1)}>
+              重试
+            </button>
+            <span className="faint small">如仍失败，可关闭后重新解析链接，或直接开始下载</span>
+          </div>
+        </>
+      ) : phase === 'checking' ? (
+        <p className="faint small" style={{ marginTop: 10 }}>
+          正在检查播放列表并初始化播放器…
+        </p>
+      ) : (
+        <p className="faint small" style={{ marginTop: 10 }}>
+          {source === 'job'
+            ? '已下载分片优先从本地读取，未下载部分自动回源（加密流由本机解密）。'
+            : '流经本机 daemon 代理播放，沿用本次解析的 Cookie / Referer / UA 与代理出口。'}
+          播放器：{engine === 'hls' ? '内置 hls.js' : '系统原生 HLS'}
+        </p>
+      )}
+    </div>
+  )
+}
+
+export function StreamPlayerModal({ url, title, tracks, source = 'online', onClose }: Props) {
+  const modeLabel = source === 'job' ? '边下边播' : '在线播放'
+  return (
+    <Modal title={title ? `${modeLabel} · ${title}` : modeLabel} onClose={onClose} wide>
+      <PlayerSurface url={url} tracks={tracks} source={source} variant="modal" />
     </Modal>
   )
 }

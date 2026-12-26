@@ -1372,6 +1372,68 @@ tbody tr:hover {
   margin-top: 12px;
 }
 
+/* ---------- 独立播放窗口 ---------- */
+
+.player-window {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #0c0e13;
+  color: var(--sidebar-text);
+}
+
+.player-window-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 9px 14px;
+  background: #11141b;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.player-window-title {
+  font-size: var(--fs-13);
+  font-weight: var(--fw-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-window-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 14px 14px;
+  overflow: hidden;
+}
+
+.player-wrap-window {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.player-video-window {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: none;
+  background: #000;
+}
+
+.player-window .faint {
+  color: var(--sidebar-muted);
+}
+
 /* ---------- 目录选择 ---------- */
 
 .crumbs {

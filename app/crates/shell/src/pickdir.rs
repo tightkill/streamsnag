@@ -44,6 +44,9 @@ pub fn handle_protocol(
                 .body(Cow::Borrowed(b"restarting".as_slice()))
                 .expect("静态响应构建不会失败");
         }
+        if crate::playerwin::is_open_request(&u) {
+            return crate::playerwin::handle_protocol(ctx.app_handle(), &u);
+        }
     }
     let initial = parse_initial(&url_str);
     open_picker(ctx.app_handle(), &initial);
@@ -64,6 +67,12 @@ pub fn intercept(app: &AppHandle, url: &Url) -> bool {
     if daemon::is_restart_url(url) {
         daemon::restart(app);
         // 取消这次导航，页面停留在原处（重启完成后由壳导航到新地址）。
+        return false;
+    }
+    if crate::playerwin::is_open_request(url) {
+        if let Err(e) = crate::playerwin::open_from_url(app, url) {
+            eprintln!("[shell] 导航通道打开播放窗口失败: {e}");
+        }
         return false;
     }
     let initial = url

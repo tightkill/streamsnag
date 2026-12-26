@@ -4,6 +4,7 @@ import type { AdvancedOptions, PlayTrack, ProbeResponse, Settings } from '../typ
 import { DirPicker } from '../components/DirPicker'
 import { StreamPicker, defaultSelection, type Selection } from '../components/StreamPicker'
 import { StreamPlayerModal } from '../components/StreamPlayerModal'
+import { openPlayerWindow } from '../player'
 import { AdvancedFields } from '../components/AdvancedFields'
 import { advancedDiffCount, withAdvancedDefaults } from '../advanced'
 import { parseCurl } from '../curl'
@@ -222,7 +223,13 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
       })
       const v = probe.streams.find((s) => selection.video.includes(s.id))
       const title = v?.resolution ? `${probe.saveName} · ${v.resolution}` : probe.saveName
-      setPlaying({ url: res.url, title, tracks: res.tracks })
+      const opened = await openPlayerWindow({
+        url: res.url,
+        title,
+        tracks: res.tracks,
+        source: 'online',
+      })
+      if (!opened) setPlaying({ url: res.url, title, tracks: res.tracks })
     } catch (e) {
       const msg = (e as Error).message
       toast(msg)

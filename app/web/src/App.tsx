@@ -17,6 +17,7 @@ import { NewTaskForm } from './views/NewTaskForm'
 import { OnboardingView } from './views/OnboardingView'
 import { Modal } from './components/Modal'
 import { StreamPlayerModal } from './components/StreamPlayerModal'
+import { openPlayerWindow } from './player'
 import { inShell, relaunchApp, useUpdater } from './updater'
 
 type View = 'tasks' | 'settings'
@@ -75,7 +76,17 @@ export default function App() {
     async (jobId: string, title?: string) => {
       try {
         const res = await api.createJobPlay(jobId)
-        setJobPlaying({ jobId, url: res.url, title, tracks: res.tracks })
+        const opened = await openPlayerWindow({
+          url: res.url,
+          title,
+          tracks: res.tracks,
+          source: 'job',
+        })
+        if (opened) {
+          setJobPlaying(null)
+        } else {
+          setJobPlaying({ jobId, url: res.url, title, tracks: res.tracks })
+        }
       } catch (e) {
         notify((e as Error).message)
       }

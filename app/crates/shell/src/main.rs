@@ -3,6 +3,7 @@ mod deeplink;
 mod menu;
 mod notify;
 mod pickdir;
+mod playerwin;
 mod tray;
 
 use daemon::DaemonState;
@@ -56,7 +57,11 @@ fn main() {
         .on_menu_event(|app, event| menu::handle(app, &event))
         .on_window_event(|window, event| {
             // 点红色关闭按钮 = 隐藏（下载继续），真正退出走菜单/托盘的「退出」。
+            // 独立播放窗口例外：关闭就是关闭，不影响主窗口与下载。
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == playerwin::WINDOW_LABEL {
+                    return;
+                }
                 api.prevent_close();
                 let _ = window.hide();
             }
