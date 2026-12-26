@@ -26,7 +26,11 @@ const SETTINGS = {
   limits: { nofile: 0 },
   merge: { useDemuxer: false, binaryMerge: false, muxFormat: 'mp4' },
   jobs: { maxConcurrent: 3, threads: 8, autoResume: true },
-  storage: { defaultSaveDir: '/Users/tk/Movies', cleanTmpOnDone: true },
+  storage: {
+    defaultSaveDir: '/Users/tk/Movies',
+    recentSaveDirs: ['/Users/tk/Movies', '/Users/tk/Downloads', '/Volumes/SSD/番剧'],
+    cleanTmpOnDone: true,
+  },
   ffmpeg: { source: 'auto', customUrl: '' },
   onboarding: { completed: true },
   advanced: {

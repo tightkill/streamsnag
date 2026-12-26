@@ -92,20 +92,45 @@ impl Default for JobOptions {
     }
 }
 
-/// 存储相关：默认下载目录、完成后是否清理临时文件。
+/// 最近下载目录保留条数
+pub const MAX_RECENT_SAVE_DIRS: usize = 10;
+
+/// 存储相关：默认下载目录、最近下载目录、完成后是否清理临时文件。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageOptions {
     /// 默认保存目录，空字符串表示用 ~/Movies
     pub default_save_dir: String,
+    /// 最近下载使用的目录（最新在前），新建任务时优先预填
+    #[serde(default)]
+    pub recent_save_dirs: Vec<String>,
     /// 任务成功完成后自动删除它的临时分片目录（job.json 记录保留）
     pub clean_tmp_on_done: bool,
+}
+
+impl StorageOptions {
+    /// 记录一次下载使用的目录：去重后置顶，超出上限截断。
+    pub fn record_recent_save_dir(&mut self, dir: &str) {
+        let trimmed = dir.trim();
+        let normalized = if trimmed == "/" {
+            "/"
+        } else {
+            trimmed.trim_end_matches('/')
+        };
+        if normalized.is_empty() {
+            return;
+        }
+        self.recent_save_dirs.retain(|d| d != normalized);
+        self.recent_save_dirs.insert(0, normalized.to_string());
+        self.recent_save_dirs.truncate(MAX_RECENT_SAVE_DIRS);
+    }
 }
 
 impl Default for StorageOptions {
     fn default() -> Self {
         Self {
             default_save_dir: String::new(),
+            recent_save_dirs: Vec::new(),
             clean_tmp_on_done: true,
         }
     }
@@ -670,5 +695,29 @@ mod advanced_tests {
         let raw = r#"{"proxy":{"mode":"system","url":""},"rules":[]}"#;
         let s: Settings = serde_json::from_str(raw).unwrap();
         assert_eq!(s.advanced, AdvancedOptions::default());
+        assert!(s.storage.recent_save_dirs.is_empty());
+    }
+
+    #[test]
+    fn recent_save_dirs_dedup_and_cap() {
+        let mut storage = StorageOptions::default();
+        storage.record_recent_save_dir("/Users/tk/Downloads");
+        storage.record_recent_save_dir("/Users/tk/Movies/");
+        storage.record_recent_save_dir("/Users/tk/Downloads");
+        assert_eq!(
+            storage.recent_save_dirs,
+            vec!["/Users/tk/Downloads".to_string(), "/Users/tk/Movies".to_string()]
+        );
+        storage.record_recent_save_dir("   ");
+        assert_eq!(storage.recent_save_dirs.len(), 2);
+
+        for i in 0..MAX_RECENT_SAVE_DIRS + 3 {
+            storage.record_recent_save_dir(&format!("/tmp/dir-{i}"));
+        }
+        assert_eq!(storage.recent_save_dirs.len(), MAX_RECENT_SAVE_DIRS);
+        assert_eq!(
+            storage.recent_save_dirs[0],
+            format!("/tmp/dir-{}", MAX_RECENT_SAVE_DIRS + 2)
+        );
     }
 }

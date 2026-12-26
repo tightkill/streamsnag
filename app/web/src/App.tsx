@@ -130,7 +130,9 @@ export default function App() {
   const refreshSettings = useCallback(async () => {
     try {
       const r = await api.settings()
-      setSettings(r.settings)
+      setSettings((prev) =>
+        prev && JSON.stringify(prev) === JSON.stringify(r.settings) ? prev : r.settings,
+      )
       return r.settings
     } catch {
       return null
@@ -215,6 +217,11 @@ export default function App() {
   useEffect(() => {
     if (view === 'settings') loadSystem()
   }, [view, loadSystem])
+
+  // 打开新建任务时取一次最新设置：上次下载目录可能在刚结束的任务里更新过
+  useEffect(() => {
+    if (newOpen) void refreshSettings()
+  }, [newOpen, refreshSettings])
 
   // Tauri 原生菜单/托盘通过 eval 调这个钩子（浏览器与薄启动器里不存在，无副作用）。
   useEffect(() => {
@@ -542,12 +549,14 @@ export default function App() {
               setNewSeed(null)
               setView('tasks')
               loadJobs()
+              void refreshSettings()
             }}
             onPlayCreated={(jobId, title) => {
               setNewOpen(false)
               setNewSeed(null)
               setView('tasks')
               loadJobs()
+              void refreshSettings()
               void openJobPlay(jobId, title)
             }}
           />

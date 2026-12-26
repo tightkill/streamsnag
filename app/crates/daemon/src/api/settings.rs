@@ -44,6 +44,12 @@ pub async fn put(
         .validate()
         .map_err(|e| ApiError::BadRequest(format!("高级参数：{e}")))?;
 
+    // 最近下载目录由 daemon 在创建任务时维护；前端整包保存设置时沿用当前值，
+    // 避免旧表单把刚落盘的历史覆盖掉。
+    if let Ok(cur) = st.settings.lock() {
+        input.storage.recent_save_dirs = cur.storage.recent_save_dirs.clone();
+    }
+
     // 立即把新的 fd 上限应用到当前进程：之后新起的任务即可继承，
     // 不需要重启 daemon（正在跑的任务不受影响）。
     if let Err(e) = crate::sysinfo::raise_nofile(input.limits.nofile) {

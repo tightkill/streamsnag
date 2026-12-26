@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import type { AdvancedOptions, PlayTrack, ProbeResponse, Settings } from '../types'
 import { DirPicker } from '../components/DirPicker'
@@ -42,7 +42,10 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
   const [selection, setSelection] = useState<Selection>(EMPTY)
   const [fileName, setFileName] = useState('')
   const [saveDir, setSaveDir] = useState('')
+  const [saveDirTouched, setSaveDirTouched] = useState(false)
   const [dirOpen, setDirOpen] = useState(false)
+  const [dirMenuOpen, setDirMenuOpen] = useState(false)
+  const dirComboRef = useRef<HTMLDivElement>(null)
   const [proxyMode, setProxyMode] = useState('rule')
   const [probeProxy, setProbeProxy] = useState('rule')
   const [customProxy, setCustomProxy] = useState('')
@@ -92,19 +95,54 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
         ? settings.proxy.url
         : '系统代理'
 
-  // 默认保存目录：设置里的优先，否则 ~/Movies
+  // 默认保存目录：上次下载用过的目录 > 设置里的默认目录 > ~/Movies
+  const recentDirs = useMemo(
+    () =>
+      (settings?.storage.recentSaveDirs ?? [])
+        .map((d) => d.trim())
+        .filter((d) => d.length > 0),
+    [settings],
+  )
   useEffect(() => {
-    if (saveDir) return
+    if (saveDirTouched) return
+    const last = recentDirs[0]
+    if (last) {
+      setSaveDir(last)
+      return
+    }
     const configured = settings?.storage.defaultSaveDir?.trim()
     if (configured) {
       setSaveDir(configured)
       return
     }
+    let canceled = false
     api
       .fs()
-      .then((l) => setSaveDir(`${l.home}/Movies`))
+      .then((l) => {
+        if (!canceled) setSaveDir(`${l.home}/Movies`)
+      })
       .catch(() => {})
-  }, [settings, saveDir])
+    return () => {
+      canceled = true
+    }
+  }, [settings, recentDirs, saveDirTouched])
+
+  // 最近目录菜单：点外部或按 Esc 收起
+  useEffect(() => {
+    if (!dirMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (!dirComboRef.current?.contains(e.target as Node)) setDirMenuOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDirMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [dirMenuOpen])
 
   // 拖入的本地播放列表：挂载即解析
   useEffect(() => {
@@ -504,8 +542,66 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
             <div className="field">
               <label>保存目录</label>
               <div className="row">
-                <input className="grow" value={saveDir} onChange={(e) => setSaveDir(e.target.value)} />
-                <button className="btn" onClick={() => setDirOpen(true)}>
+                <div className="dir-combo" ref={dirComboRef}>
+                  <input
+                    className="dir-combo-input"
+                    placeholder="选择或输入保存目录"
+                    value={saveDir}
+                    onFocus={() => setDirMenuOpen(false)}
+                    onChange={(e) => {
+                      setSaveDirTouched(true)
+                      setSaveDir(e.target.value)
+                    }}
+                  />
+                  {recentDirs.length > 0 && (
+                    <button
+                      type="button"
+                      className={`dir-combo-toggle${dirMenuOpen ? ' open' : ''}`}
+                      aria-label="最近保存目录"
+                      aria-expanded={dirMenuOpen}
+                      title="最近下载目录"
+                      onClick={() => setDirMenuOpen((v) => !v)}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6">
+                        <path d="M2.5 4.5 6 8l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </button>
+                  )}
+                  {dirMenuOpen && (
+                    <div className="dir-combo-menu" role="listbox">
+                      {recentDirs.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          role="option"
+                          aria-selected={d === saveDir}
+                          className={`dir-combo-item${d === saveDir ? ' active' : ''}`}
+                          title={d}
+                          onClick={() => {
+                            setSaveDirTouched(true)
+                            setSaveDir(d)
+                            setDirMenuOpen(false)
+                          }}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4">
+                            <path
+                              d="M1.5 3.5A1.5 1.5 0 0 1 3 2h2.6l1.2 1.5H11a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 11 12H3a1.5 1.5 0 0 1-1.5-1.5v-7Z"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>{d}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setDirMenuOpen(false)
+                    setDirOpen(true)
+                  }}
+                >
                   选择
                 </button>
               </div>
@@ -625,6 +721,7 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
           initial={saveDir}
           onClose={() => setDirOpen(false)}
           onPick={(p) => {
+            setSaveDirTouched(true)
             setSaveDir(p)
             setDirOpen(false)
           }}

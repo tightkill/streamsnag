@@ -227,6 +227,19 @@ pub async fn create(
     }
 
     st.persist_job(&job_id);
+    // 记住本次下载目录：下次新建任务自动预填，并出现在最近目录下拉里
+    {
+        let mut current = st
+            .settings
+            .lock()
+            .map_err(|_| ApiError::Internal("锁中毒".into()))?;
+        current
+            .storage
+            .record_recent_save_dir(&save_dir.display().to_string());
+        if let Err(e) = crate::settings::save(&st.cfg.data_dir, &current) {
+            tracing::warn!("保存最近下载目录失败: {e}");
+        }
+    }
     st.emit(json!({ "type": "job.state", "jobId": job_id, "state": "queued" }));
     st.push_log(&job_id, "DEBUG", &format!("$ {} {}", program.display(), argv.join(" ")));
     st.push_log(&job_id, "INFO", &format!("网络代理：{proxy_label}"));

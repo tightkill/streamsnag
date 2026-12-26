@@ -525,7 +525,9 @@ function DownloadSection({
             选择
           </button>
         </div>
-        <div className="hint">新建任务时预填这个目录，单个任务仍可改</div>
+        <div className="hint">
+          没有最近下载记录时，新建任务预填这个目录；单次下载仍可手动更换
+        </div>
       </div>
 
       <label className="radio-row" style={{ marginTop: 10 }}>

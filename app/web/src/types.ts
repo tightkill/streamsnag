@@ -108,6 +108,8 @@ export interface JobOptions {
 export interface StorageOptions {
   /** 默认保存目录，空字符串表示用 ~/Movies */
   defaultSaveDir: string
+  /** 最近下载使用的目录（最新在前），由 daemon 在创建任务时维护 */
+  recentSaveDirs?: string[]
   /** 任务成功后自动删除临时分片 */
   cleanTmpOnDone: boolean
 }
