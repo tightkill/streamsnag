@@ -1,10 +1,28 @@
 # 拾流（StreamSnag）
 
-基于 [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE) 的 macOS 可视化下载器。
-本地守护进程 + React 前端 + Tauri 原生外壳，打通「解析 → 选流 → 下载 → 进度 → 取消 → 续传」全链路。
+基于 [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE)（流媒体）+ [aria2](https://aria2.github.io/)（HTTP / 磁力 BT）的 macOS 多引擎可视化下载器。
+本地守护进程 + React 前端 + Tauri 原生外壳，统一任务中心打通「识别 → 解析/选流 → 下载 → 进度 → 取消 → 续传」全链路。
+
+## 界面预览
+
+> 截图来自本地构建，界面随系统或手动切换浅色 / 深色主题。
+
+| 任务中心（浅色） | 任务中心（深色） |
+| --- | --- |
+| ![任务中心 · 浅色](./screenshots/tasks-light.png) | ![任务中心 · 深色](./screenshots/tasks-dark.png) |
+| **新建任务**：粘贴链接 / 导入 .torrent / cURL / 请求头与网络出口 | **P2P / 动态 Tracker**：手动列表 + 远程订阅，展示来源状态与示例 |
+| ![新建任务](./screenshots/newtask.png) | ![动态 Tracker 订阅](./screenshots/trackers.png) |
+| **外观与主题**：跟随系统 / 浅色 / 深色即时切换 | **首次引导**：引擎依赖检查与一键安装 |
+| ![外观与主题](./screenshots/appearance.png) | ![首次引导](./screenshots/onboarding.png) |
 
 ## 功能特性
 
+- **多协议下载**：统一任务中心 + 两种执行引擎——流媒体（m3u8 / MPD）用 N_m3u8DL-RE；普通 HTTP/HTTPS 文件与磁力/BT/.torrent 由常驻 aria2 引擎负责（多连接、Range 断点续传、请求头、限速、DHT/PEX、做种设置、手动 + 远程订阅动态 Tracker 列表；支持拖拽/选择 `.torrent` 文件并预览文件清单）
+- **动态 Tracker 列表**：设置页「P2P / BT」可填写远程订阅地址与自动更新间隔（小时），定时拉取纯文本 Tracker 列表并缓存到本机，手动列表与订阅缓存合并去重后注入新建 BT / 磁力任务的 `bt-tracker`；支持「立即更新」并展示各来源成功/失败与条目数
+- **新建任务与设置导航**：新建任务弹窗以链接输入区为核心（内嵌粘贴 / 导入种子 / cURL / 请求头入口与网络出口），设置页二级导航改为分组卡片 + 图标，并把「内核」合并进「引擎与内核」一页
+- **外观与主题**：支持跟随系统 / 浅色 / 深色主题（设置 → 外观，即时切换并保存在本机），播放器弹窗、选流分片、高级参数与目录选择弹层均按同一套设计规范排版，并带骨架屏、加载指示与克制的过渡动效
+- **引擎与引导**：设置页「引擎与内核」和首次引导统一检查流媒体内核、ffmpeg 与 aria2；aria2 支持用 Homebrew 一键安装或导入本机 `aria2c` 二进制到数据目录 `bin/`，缺失引擎会给出明确指引而不阻塞其他下载类型
+- **链接识别**：粘贴链接先统一识别类型（m3u8/MPD、普通文件、magnet）；HTTP 文件自动嗅探清单魔数、Content-Disposition 文件名与分段支持，`text/html` 会提示确认，带 Cookie/Authorization 的跨域重定向会被拦截
 - **解析与选流**：粘贴 m3u8 / mpd 链接解析，多码率轨道按视频 / 音频 / 字幕分组勾选；解析后展示每条轨道的分片数、总时长、加密状态与分片明细；也支持拖入本地播放列表文件
 - **浏览器 Cookie 链接**：支持粘贴浏览器「Copy as cURL」，自动提取 URL 与 Cookie / Referer / User-Agent 等请求头，解析与下载全程携带
 - **在线播放**：解析选流后可直接内嵌预览 HLS（daemon 本地代理分片与密钥，沿用请求头与代理出口），支持合成选中音频/字幕组；前端内置 hls.js（MSE）播放并在不可用时回退原生 HLS，播放前预检并展示真实错误；DASH 暂不支持在线播放
@@ -32,9 +50,11 @@ app/
 ├── assets/                     # 图标源（AppIcon.png + 矢量源）
 └── crates/
     ├── daemon/                 # 本地守护进程（axum，单二进制，内嵌前端）
-    │   ├── api/                # health / probe / jobs / kernels / ffmpeg / events / onboarding
+    │   ├── api/                # health / inspect / probe / jobs / kernels / ffmpeg / events / onboarding
     │   ├── kernel/             # 内核参数构造、PTY 驱动、进度、版本管理与校验
-    │   └── scheduler.rs 等     # 队列调度、代理分流、任务持久化
+    │   ├── aria2.rs            # aria2 进程/RPC 管理（常驻、session、P2P 设置）
+    │   ├── aria2_runner.rs     # HTTP / 磁力任务执行（元数据 followedBy、产物收集）
+    │   └── scheduler.rs 等     # 队列调度、按引擎分发、代理分流、任务持久化
     └── shell/                  # Tauri 外壳：sidecar 托管、托盘、菜单、深链、目录面板
 ```
 
@@ -58,6 +78,9 @@ cargo build --release
 
 内核查找顺序：`--kernel` → `$NM3U8DL_KERNEL` → `<data-dir>/kernels/current` → 最新版本目录 → `PATH`。
 
+HTTP / 磁力引擎（aria2）查找顺序：`$NM3_ARIA2` → `<data-dir>/bin/aria2c` → 与 daemon 同目录的内置 `aria2c` → `PATH` → `/opt/homebrew/bin` 等常见路径。
+macOS 上可直接 `brew install aria2`。
+
 | 参数 | 作用 |
 |---|---|
 | `--port <N>` | 固定端口，默认 0（随机） |
@@ -74,6 +97,19 @@ cd app/web
 NM3U8DL_DAEMON=http://127.0.0.1:<daemon端口> npm run dev   # /api 自动代理
 ```
 
+### 端到端测试脚本
+
+仓库自带可重复运行的端到端脚本（Python 3.9+ 标准库，需要先编译 daemon 二进制）：
+
+```bash
+# 1) 真实 BT 本地 swarm：内置 HTTP tracker + 真实 aria2c 做种，
+#    拾流通过 magnet 下载，覆盖 元数据 followedBy、暂停/继续、多文件产物与 .torrent 导入
+python3 app/scripts/test-bt-swarm.py \
+  --daemon-bin app/target/debug/nm3u8dl-daemon --aria2c /opt/homebrew/bin/aria2c
+```
+
+脚本使用独立临时数据目录启动 daemon，不触碰正式配置。
+
 ### 打包 macOS .app
 
 ```bash
@@ -86,7 +122,7 @@ set -a; source ~/.tauri/streamsnag.env; set +a   # 内容见下方「更新签�
 ```
 
 脚本流程：构建前端 → daemon release → sidecar 就位 → 生成图标 → `cargo tauri build` → ad-hoc 签名。
-`.app` 不预装内核与 ffmpeg，首次引导下载到数据目录。
+`.app` 不预装内核与 ffmpeg，首次引导下载到数据目录。aria2c 若为自包含二进制（不依赖 Homebrew 动态库，或设置 `NM3_BUNDLE_ARIA2=1` / `NM3_ARIA2_BIN`）会一并打进 `.app`，否则运行时从数据目录 `bin/`、`PATH` 或 Homebrew 路径查找。
 本地联调更新链路可用 `NM3_UPDATE_ENDPOINT=http://127.0.0.1:8931/latest.json` 临时覆盖更新端点。
 
 ### CI 自动构建

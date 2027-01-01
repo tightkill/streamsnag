@@ -1,13 +1,13 @@
 use crate::error::{ApiError, ApiResult};
 use crate::kernel::args;
-use crate::model::{CreateJobReq, JobView, StreamDto};
+use crate::model::{CreateJobReq, EngineKind, EngineRequest, JobKind, JobView, StreamDto};
 use crate::proxy;
 use crate::state::{now_ms, AppState, JobRecord};
 use axum::extract::{Path, State};
 use axum::Json;
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 use uuid::Uuid;
 
 pub async fn list(State(st): State<AppState>) -> Json<Value> {
@@ -41,6 +41,13 @@ pub async fn create(
     State(st): State<AppState>,
     Json(req): Json<CreateJobReq>,
 ) -> ApiResult<Json<Value>> {
+    match req.kind {
+        JobKind::Stream => create_stream(st, req).await,
+        JobKind::Http | JobKind::Magnet => create_aria2(st, req).await,
+    }
+}
+
+async fn create_stream(st: AppState, req: CreateJobReq) -> ApiResult<Json<Value>> {
     let url = req.url.trim().to_string();
     // 本地播放列表（拖拽 .m3u8/.mpd 文件解析产生）：url 是 daemon 写出的 local-input
     // 文件路径。没有网络出口一说，强制直连；内核输入改用任务工作目录里的副本。
@@ -194,6 +201,10 @@ pub async fn create(
 
     let record = JobRecord {
         id: job_id.clone(),
+        kind: JobKind::Stream,
+        engine: EngineKind::Nm3u8dl,
+        engine_id: None,
+        request: None,
         url: kernel_url.clone(),
         save_name: save_name.clone(),
         save_dir: save_dir.clone(),
@@ -207,8 +218,12 @@ pub async fn create(
         bytes: 0,
         total_bytes: 0,
         speed: 0.0,
+        upload_speed: 0.0,
         eta: None,
         percent: 0.0,
+        peers: None,
+        seeders: None,
+        status_detail: None,
         outputs: Vec::new(),
         proxy: proxy_label.clone(),
         threads,
@@ -227,19 +242,7 @@ pub async fn create(
     }
 
     st.persist_job(&job_id);
-    // 记住本次下载目录：下次新建任务自动预填，并出现在最近目录下拉里
-    {
-        let mut current = st
-            .settings
-            .lock()
-            .map_err(|_| ApiError::Internal("锁中毒".into()))?;
-        current
-            .storage
-            .record_recent_save_dir(&save_dir.display().to_string());
-        if let Err(e) = crate::settings::save(&st.cfg.data_dir, &current) {
-            tracing::warn!("保存最近下载目录失败: {e}");
-        }
-    }
+    record_recent_dir(&st, &save_dir)?;
     st.emit(json!({ "type": "job.state", "jobId": job_id, "state": "queued" }));
     st.push_log(&job_id, "DEBUG", &format!("$ {} {}", program.display(), argv.join(" ")));
     st.push_log(&job_id, "INFO", &format!("网络代理：{proxy_label}"));
@@ -256,34 +259,367 @@ pub async fn create(
     })))
 }
 
+/// 记住本次下载目录：下次新建任务自动预填，并出现在最近目录下拉里。
+fn record_recent_dir(st: &AppState, save_dir: &FsPath) -> ApiResult<()> {
+    let mut current = st
+        .settings
+        .lock()
+        .map_err(|_| ApiError::Internal("锁中毒".into()))?;
+    current
+        .storage
+        .record_recent_save_dir(&save_dir.display().to_string());
+    if let Err(e) = crate::settings::save(&st.cfg.data_dir, &current) {
+        tracing::warn!("保存最近下载目录失败: {e}");
+    }
+    Ok(())
+}
+
+/// 校验并规范化用户填写的请求头（每行 `Name: value`，禁止换行注入）。
+fn validate_headers(headers: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for raw in headers {
+        let header = raw.trim();
+        if header.is_empty() {
+            continue;
+        }
+        if header.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+            return Err("请求头不能包含换行或控制字符".into());
+        }
+        let Some((name, value)) = header.split_once(':') else {
+            return Err(format!("请求头缺少冒号：{header}"));
+        };
+        let name = name.trim();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~'))
+        {
+            return Err(format!("请求头名称非法：{name}"));
+        }
+        if value.chars().any(|c| c == '\0') {
+            return Err("请求头值包含非法字符".into());
+        }
+        out.push(format!("{}:{}", name, value.trim()));
+    }
+    Ok(out)
+}
+
+fn is_sensitive_header(header: &str) -> bool {
+    let name = header.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(name.as_str(), "cookie" | "authorization" | "proxy-authorization")
+}
+
+/// 选择真正交给 aria2 的 HTTP 地址：带鉴权头时，只允许同源重定向后的最终地址。
+fn resolve_http_download_url(
+    original: &str,
+    final_url: Option<&str>,
+    headers: &[String],
+) -> Result<String, String> {
+    let original_parsed = url::Url::parse(original).map_err(|_| "URL 非法".to_string())?;
+    if !matches!(original_parsed.scheme(), "http" | "https") {
+        return Err("普通文件下载只支持 http:// 或 https://".into());
+    }
+    let Some(final_url) = final_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(original.to_string());
+    };
+    let parsed = url::Url::parse(final_url).map_err(|_| "最终下载地址非法".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("最终下载地址只支持 http:// 或 https://".into());
+    }
+    let same_origin = parsed.scheme() == original_parsed.scheme()
+        && parsed.host_str().map(str::to_lowercase) == original_parsed.host_str().map(str::to_lowercase)
+        && parsed.port_or_known_default() == original_parsed.port_or_known_default();
+    if !same_origin && headers.iter().any(|h| is_sensitive_header(h)) {
+        return Err(
+            "带 Cookie/Authorization 的请求不能跳到不同源地址；请直接使用最终下载地址并去掉无关请求头".into(),
+        );
+    }
+    Ok(final_url.to_string())
+}
+
+async fn create_aria2(st: AppState, req: CreateJobReq) -> ApiResult<Json<Value>> {
+    let url = req.url.trim().to_string();
+    if req.save_dir.trim().is_empty() {
+        return Err(ApiError::BadRequest("缺少保存目录".into()));
+    }
+    if crate::aria2::resolve_binary(&st.cfg).is_none() {
+        return Err(ApiError::BadRequest(
+            "未找到 aria2c：可执行 brew install aria2，或把二进制放到数据目录 bin/aria2c".into(),
+        ));
+    }
+    let save_dir = PathBuf::from(&req.save_dir);
+    std::fs::create_dir_all(&save_dir)?;
+    let settings = st.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    let resolved = proxy::resolve(&url, &settings);
+    let choice = proxy::apply_override(&resolved, req.proxy.as_deref()).map_err(ApiError::BadRequest)?;
+    let proxy_label = crate::text::redact_secrets(&choice.label());
+    let (proxy_url, _) = crate::net::proxy_url_for_choice(&url, &choice);
+    if let Some(proxy) = proxy_url.as_deref() {
+        if !proxy.to_ascii_lowercase().starts_with("http://") {
+            return Err(ApiError::BadRequest(format!(
+                "aria2 任务只支持 HTTP 代理，当前为 {}；请改用直连或 HTTP 代理",
+                crate::text::redact_secrets(proxy)
+            )));
+        }
+    }
+
+    let raw_speed = req
+        .max_speed
+        .clone()
+        .or_else(|| {
+            req.advanced
+                .as_ref()
+                .map(|advanced| advanced.max_speed.clone())
+                .filter(|speed| !speed.trim().is_empty())
+        })
+        .unwrap_or_default();
+    let max_speed = crate::settings::normalize_aria2_speed(&raw_speed).map_err(ApiError::BadRequest)?;
+    let threads = req.threads.unwrap_or(settings.jobs.threads.max(1)).clamp(1, 16);
+
+    let mut display_url = url.clone();
+    let (request, suggested_name, job_threads) = match req.kind {
+        JobKind::Http => {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err(ApiError::BadRequest("普通文件下载只支持 http:// 或 https://".into()));
+            }
+            let headers = validate_headers(&req.headers).map_err(ApiError::BadRequest)?;
+            let download_url =
+                resolve_http_download_url(&url, req.final_url.as_deref(), &headers)
+                    .map_err(ApiError::BadRequest)?;
+            (
+                EngineRequest::Http {
+                    url: download_url,
+                    headers,
+                    connections: threads,
+                    proxy_url,
+                    max_speed,
+                    overwrite: req.overwrite,
+                },
+                crate::api::inspect::file_name_from_url(&url),
+                threads,
+            )
+        }
+        JobKind::Magnet => {
+            if let Some(torrent_b64) = req
+                .torrent_base64
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                // 本地 .torrent 导入：解析校验后保留原始种子内容，交给 aria2.addTorrent
+                let info = crate::torrent::parse_base64(torrent_b64).map_err(ApiError::BadRequest)?;
+                if let Some(existing) = find_duplicate(&st, |request| match request {
+                    EngineRequest::Magnet { info_hash, .. }
+                    | EngineRequest::Torrent { info_hash, .. } => {
+                        info_hash.eq_ignore_ascii_case(&info.info_hash)
+                    }
+                    _ => false,
+                }) {
+                    return Err(ApiError::Conflict(format!("该 BT 任务已存在：{existing}")));
+                }
+                display_url = format!("torrent://{}", info.info_hash);
+                (
+                    EngineRequest::Torrent {
+                        torrent_b64: torrent_b64.to_string(),
+                        info_hash: info.info_hash.clone(),
+                        name: info.name.clone(),
+                        proxy_url,
+                        max_speed,
+                    },
+                    info.name.clone(),
+                    0,
+                )
+            } else {
+                let magnet = crate::magnet::parse(&url).map_err(ApiError::BadRequest)?;
+                if let Some(existing) = find_duplicate(&st, |request| match request {
+                    EngineRequest::Magnet { info_hash, .. }
+                    | EngineRequest::Torrent { info_hash, .. } => {
+                        info_hash.eq_ignore_ascii_case(&magnet.info_hash)
+                    }
+                    _ => false,
+                }) {
+                    return Err(ApiError::Conflict(format!("该磁力任务已存在：{existing}")));
+                }
+                (
+                    EngineRequest::Magnet {
+                        uri: url.clone(),
+                        info_hash: magnet.info_hash.clone(),
+                        proxy_url,
+                        max_speed,
+                    },
+                    magnet
+                        .display_name
+                        .unwrap_or_else(|| format!("磁力 {}", &magnet.info_hash[..12])),
+                    0,
+                )
+            }
+        }
+        _ => return Err(ApiError::BadRequest("任务类型与执行引擎不匹配".into())),
+    };
+
+    let requested_name = req.save_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let raw_name = requested_name.map(str::to_string).unwrap_or(suggested_name);
+    let sanitized = args::sanitize_name(&raw_name);
+    let save_name = if req.kind == JobKind::Http && !req.overwrite {
+        unique_http_name(&save_dir, &sanitized)
+    } else {
+        sanitized
+    };
+
+    let job_id = Uuid::new_v4().to_string();
+    let job_root = st.cfg.jobs_dir().join(&job_id);
+    let tmp_dir = job_root.join("tmp");
+    std::fs::create_dir_all(&tmp_dir)?;
+    let record = JobRecord {
+        id: job_id.clone(),
+        kind: req.kind,
+        engine: EngineKind::Aria2,
+        engine_id: None,
+        request: Some(request),
+        url: display_url.clone(),
+        save_name: save_name.clone(),
+        save_dir: save_dir.clone(),
+        tmp_dir: tmp_dir.clone(),
+        work_dir: tmp_dir,
+        state: "queued".to_string(),
+        created_at: now_ms(),
+        finished_at: None,
+        exit_code: None,
+        error: None,
+        bytes: 0,
+        total_bytes: 0,
+        speed: 0.0,
+        upload_speed: 0.0,
+        eta: None,
+        percent: 0.0,
+        peers: None,
+        seeders: None,
+        status_detail: None,
+        outputs: Vec::new(),
+        proxy: proxy_label.clone(),
+        threads: job_threads,
+        is_live: false,
+        selected_urls: Vec::new(),
+        logs: Vec::new(),
+        argv: Vec::new(),
+        raw_tail: Vec::new(),
+        canceled: false,
+        writer: None,
+        last_sample: None,
+    };
+    st.jobs
+        .lock()
+        .map_err(|_| ApiError::Internal("锁中毒".into()))?
+        .insert(job_id.clone(), record);
+    st.persist_job(&job_id);
+    record_recent_dir(&st, &save_dir)?;
+    st.push_log(&job_id, "INFO", "使用 aria2 下载引擎");
+    st.push_log(&job_id, "INFO", &format!("网络代理：{proxy_label}"));
+    if let Some(EngineRequest::Torrent { name, info_hash, .. }) = st
+        .jobs
+        .lock()
+        .ok()
+        .and_then(|jobs| jobs.get(&job_id).and_then(|job| job.request.clone()))
+    {
+        st.push_log(
+            &job_id,
+            "INFO",
+            &format!("导入种子：{name}（BTIH {}）", &info_hash[..12.min(info_hash.len())]),
+        );
+    }
+    if req.kind == JobKind::Magnet {
+        st.push_log(&job_id, "WARN", "HTTP 代理只作用于 Tracker/网页请求，P2P peer 流量不走代理，可能暴露本机 IP");
+    }
+    st.emit(json!({"type":"job.state","jobId":job_id,"state":"queued"}));
+    st.enqueue(&job_id);
+    crate::scheduler::pump(&st);
+    Ok(Json(json!({
+        "jobId": job_id,
+        "saveName": save_name,
+        "threads": job_threads,
+        "queued": st.queue_len()
+    })))
+}
+
+fn unique_http_name(dir: &FsPath, desired: &str) -> String {
+    let first = dir.join(desired);
+    if !first.exists() && !PathBuf::from(format!("{}.aria2", first.display())).exists() {
+        return desired.to_string();
+    }
+    let path = FsPath::new(desired);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
+    let extension = path.extension().and_then(|s| s.to_str());
+    for index in 1..10000 {
+        let name = match extension {
+            Some(ext) => format!("{stem} ({index}).{ext}"),
+            None => format!("{stem} ({index})"),
+        };
+        let candidate = dir.join(&name);
+        if !candidate.exists() && !PathBuf::from(format!("{}.aria2", candidate.display())).exists() {
+            return name;
+        }
+    }
+    format!("download-{}", Uuid::new_v4())
+}
+
+fn find_duplicate<F>(st: &AppState, predicate: F) -> Option<String>
+where
+    F: Fn(&EngineRequest) -> bool,
+{
+    st.jobs.lock().ok()?.values().find_map(|job| {
+        let request = job.request.as_ref()?;
+        if predicate(request) {
+            Some(format!("{}（{}）", job.save_name, job.id))
+        } else {
+            None
+        }
+    })
+}
+
 pub async fn cancel(
     State(st): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let mut found = false;
     let mut was_queued = false;
+    let mut aria2_gid = None;
     {
         let mut jobs = st.jobs.lock().map_err(|_| ApiError::Internal("锁中毒".into()))?;
-        if let Some(job) = jobs.get_mut(&id) {
-            found = true;
-            job.canceled = true;
-            if job.state == "queued" {
-                // 还没启动，出队即可，不用发信号
-                was_queued = true;
-                job.state = "canceled".to_string();
-                job.finished_at = Some(now_ms());
-            } else if !matches!(job.state.as_str(), "done" | "failed" | "canceled") {
+        let job = jobs
+            .get_mut(&id)
+            .ok_or_else(|| ApiError::NotFound(format!("任务 {id} 不存在")))?;
+        if matches!(job.state.as_str(), "done" | "failed" | "canceled") {
+            // 终态任务再点暂停是幂等操作，不能改状态也不能重发信号
+            return Ok(Json(json!({ "ok": true })));
+        }
+        job.canceled = true;
+        if job.state == "queued" {
+            // 还没启动，出队即可，不用发信号
+            was_queued = true;
+            job.state = "canceled".to_string();
+            job.finished_at = Some(now_ms());
+            job.status_detail = Some("已取消".to_string());
+        } else {
+            if job.state != "canceling" {
                 job.state = "canceling".to_string();
-                // 向 PTY 写入 Ctrl-C：内核注册了 CancelKeyPress，会走优雅退出
-                if let Some(w) = job.writer.as_mut() {
-                    let _ = w.write_all(&[3u8]);
-                    let _ = w.flush();
+                if job.engine == EngineKind::Nm3u8dl {
+                    if let Some(w) = job.writer.as_mut() {
+                        // 向 PTY 写入 Ctrl-C：内核注册了 CancelKeyPress，会走优雅退出
+                        let _ = w.write_all(&[3u8]);
+                        let _ = w.flush();
+                    }
                 }
+            }
+            if job.engine == EngineKind::Aria2 {
+                aria2_gid = job.engine_id.clone();
             }
         }
     }
-    if !found {
-        return Err(ApiError::NotFound(format!("任务 {id} 不存在")));
+    if let Some(gid) = aria2_gid {
+        // 真正暂停由 runner 在下一轮循环确认并收尾；这里的 RPC 只是为了更快响应。
+        // gid 可能刚好被磁力 followedBy 替换或任务已结束，失败不能阻塞取消。
+        if let Err(error) = st.aria2.call("aria2.pause", json!([gid])).await {
+            tracing::warn!("暂停 aria2 GID {gid} 失败（由运行器继续处理）: {error:#}");
+        }
     }
 
     if was_queued {
@@ -319,6 +655,18 @@ pub async fn delete(State(st): State<AppState>, Path(id): Path<String>) -> ApiRe
         Some(j) => j,
         None => return Err(ApiError::NotFound(format!("任务 {id} 不存在"))),
     };
+    match job.engine {
+        EngineKind::Aria2 => {
+            if let Some(gid) = job.engine_id.as_deref() {
+                let _ = st.aria2.call("aria2.remove", json!([gid])).await;
+                let _ = st
+                    .aria2
+                    .call("aria2.removeDownloadResult", json!([gid]))
+                    .await;
+            }
+        }
+        EngineKind::Nm3u8dl => {}
+    }
     let _ = crate::store::remove(&st.cfg.jobs_dir(), &id);
     if let Ok(mut plays) = st.job_plays.lock() {
         plays.remove(&id);
@@ -441,11 +789,7 @@ pub async fn resume(
     Path(id): Path<String>,
     body: Option<Json<ResumeReq>>,
 ) -> ApiResult<Json<Value>> {
-    let program = st
-        .kernel_bin()
-        .ok_or_else(|| ApiError::BadRequest("未找到内核二进制".into()))?;
-
-    let (argv, save_dir, work_dir) = {
+    {
         let mut jobs = st.jobs.lock().map_err(|_| ApiError::Internal("锁中毒".into()))?;
         let job = jobs
             .get_mut(&id)
@@ -457,10 +801,30 @@ pub async fn resume(
                 job.state
             )));
         }
-        if job.argv.is_empty() {
-            return Err(ApiError::Conflict("该任务没有留存命令行，无法继续".into()));
+        match job.kind {
+            JobKind::Stream => {
+                if job.argv.is_empty() {
+                    return Err(ApiError::Conflict("该任务没有留存命令行，无法继续".into()));
+                }
+                if st.kernel_bin().is_none() {
+                    return Err(ApiError::BadRequest("未找到内核二进制".into()));
+                }
+            }
+            JobKind::Http | JobKind::Magnet => {
+                if job.request.is_none() {
+                    return Err(ApiError::Conflict("该任务没有留存引擎请求，无法继续".into()));
+                }
+                if crate::aria2::resolve_binary(&st.cfg).is_none() {
+                    return Err(ApiError::BadRequest(
+                        "未找到 aria2c，无法继续 HTTP/BT 任务".into(),
+                    ));
+                }
+            }
         }
         if let Some(fmt) = body.as_ref().and_then(|b| b.0.mux_format.as_deref()) {
+            if job.kind != JobKind::Stream {
+                return Err(ApiError::BadRequest("只有流媒体任务可以更换混流格式".into()));
+            }
             if !matches!(fmt, "mp4" | "mkv" | "none") {
                 return Err(ApiError::BadRequest("muxFormat 只能是 mp4 / mkv / none".into()));
             }
@@ -473,20 +837,25 @@ pub async fn resume(
         job.exit_code = None;
         job.finished_at = None;
         job.speed = 0.0;
+        job.upload_speed = 0.0;
         job.eta = None;
+        job.peers = None;
+        job.seeders = None;
+        job.status_detail = None;
         job.last_sample = None;
         job.writer = None;
         job.raw_tail.clear();
         job.outputs.clear();
-
-        (job.argv.clone(), job.save_dir.clone(), job.work_dir.clone())
-    };
+    }
 
     st.persist_job(&id);
     st.emit(json!({ "type": "job.state", "jobId": id, "state": "queued" }));
-    st.push_log(&id, "INFO", "继续下载（复用已落盘分片）");
+    match kind_for_log(&st, &id) {
+        JobKind::Stream => st.push_log(&id, "INFO", "继续下载（复用已落盘分片）"),
+        JobKind::Http => st.push_log(&id, "INFO", "继续下载（aria2 断点续传）"),
+        JobKind::Magnet => st.push_log(&id, "INFO", "继续下载（aria2 复用已下载数据）"),
+    }
 
-    let _ = (program, argv, save_dir, work_dir);
     st.enqueue(&id);
     crate::scheduler::pump(&st);
 
@@ -584,6 +953,14 @@ fn split_extension(name: &str) -> (String, Option<String>) {
         }
     }
     (trimmed.to_string(), None)
+}
+
+fn kind_for_log(st: &AppState, id: &str) -> JobKind {
+    st.jobs
+        .lock()
+        .ok()
+        .and_then(|jobs| jobs.get(id).map(|job| job.kind))
+        .unwrap_or(JobKind::Stream)
 }
 
 /// 清空某个任务的日志（内存 + job.json）。任务记录、产物、临时分片都不动。

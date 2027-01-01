@@ -16,6 +16,7 @@ const LABEL: Record<string, string> = {
 }
 
 const ACTIVE = ['queued', 'preparing', 'downloading', 'merging', 'muxing', 'canceling']
+const KIND_LABEL = { stream: '流媒体', http: 'HTTP', magnet: 'BT' } as const
 
 function tone(state: string): string {
   if (state === 'done') return 'ok'
@@ -108,7 +109,10 @@ export function TaskCard({
       : live && job.state === 'downloading'
         ? '录制中'
         : LABEL[job.state] || job.state
-  const indeterminate = busy || liveRecording
+  const indeterminate =
+    busy ||
+    liveRecording ||
+    ((job.state === 'downloading' || job.state === 'preparing') && job.totalBytes === 0)
 
   return (
     <article
@@ -133,9 +137,11 @@ export function TaskCard({
             </div>
             <div className="meta">
               <span className={`chip ${toneClass}`}>{stateLabel}</span>
+              <span className="badge">{KIND_LABEL[job.kind]}</span>
               {live && <span className="badge warn">直播</span>}
               {job.state === 'queued' && <span>排队第 {job.queuePosition ?? '-'} 位</span>}
-              <span>{job.threads} 线程</span>
+              {(job.kind === 'stream' || job.kind === 'http') && <span>{job.threads} 线程</span>}
+              {job.kind === 'magnet' && job.peers != null && <span>{job.peers} peers</span>}
               {job.proxy && (
                 <span className="meta-proxy" title={job.proxy}>
                   代理 {job.proxy}
@@ -144,7 +150,7 @@ export function TaskCard({
             </div>
           </div>
           <div className="task-actions">
-            {job.state !== 'done' && (
+            {job.kind === 'stream' && job.state !== 'done' && (
               <button
                 className="btn small"
                 onClick={() => onPlay(job.id)}
@@ -158,7 +164,7 @@ export function TaskCard({
                 继续
               </button>
             )}
-            {job.state === 'failed' && job.canResume && (
+            {job.kind === 'stream' && job.state === 'failed' && job.canResume && (
               <button className="btn small" onClick={() => onResume(job.id, 'mkv')} title="换 MKV 混流">
                 换 MKV
               </button>
@@ -171,17 +177,17 @@ export function TaskCard({
             <button className="btn ghost small" onClick={() => onReveal(job.id)} title={job.saveDir}>
               打开目录
             </button>
-            {!active && (
-              <button className="btn ghost small danger" onClick={() => onDelete(job.id)}>
-                移除
-              </button>
-            )}
             <button
               className={`btn ghost small${showLogs ? ' active' : ''}`}
               onClick={() => setShowLogs((v) => !v)}
             >
               {showLogs ? '收起日志' : '日志'}
             </button>
+            {!active && (
+              <button className="btn ghost small danger" onClick={() => onDelete(job.id)}>
+                移除
+              </button>
+            )}
           </div>
         </div>
 
@@ -204,16 +210,29 @@ export function TaskCard({
             </>
           ) : (
             <>
-              <span className="task-percent">{percent.toFixed(1)}%</span>
-              <span>
-                {humanBytes(job.bytes)} / {job.totalBytes ? humanBytes(job.totalBytes) : '计算中'}
-              </span>
-              {job.state === 'downloading' && (
+              {job.totalBytes > 0 ? (
                 <>
-                  <span className="foot-speed">{humanBytes(job.speed)}/s</span>
-                  <span>剩余 {humanEta(job.eta)}</span>
+                  <span className="task-percent">{percent.toFixed(1)}%</span>
+                  <span>
+                    {humanBytes(job.bytes)} / {humanBytes(job.totalBytes)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="task-percent">—</span>
+                  <span>已下载 {humanBytes(job.bytes)}</span>
                 </>
               )}
+              {(job.state === 'downloading' || job.state === 'preparing') && (
+                <>
+                  <span className="foot-speed">↓ {humanBytes(job.speed)}/s</span>
+                  {job.kind === 'magnet' && <span>↑ {humanBytes(job.uploadSpeed)}/s</span>}
+                  {job.totalBytes > 0 && job.eta != null && job.speed > 0 && (
+                    <span>剩余 {humanEta(job.eta)}</span>
+                  )}
+                </>
+              )}
+              {job.statusDetail && job.state !== 'done' && <span>{job.statusDetail}</span>}
               {job.state === 'done' && fileName && <span>已保存到 {job.saveDir}</span>}
             </>
           )}

@@ -14,7 +14,7 @@ fn decode_b64(s: &str) -> Result<Vec<u8>, String> {
     STANDARD
         .decode(trimmed)
         .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(trimmed))
-        .map_err(|e| format!("Base64 解码失败: {e}"))
+        .map_err(|e| format!("base64 解码失败: {e}"))
 }
 
 fn decode_16(s: &str, label: &str) -> Result<[u8; 16], String> {

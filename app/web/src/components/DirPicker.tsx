@@ -98,12 +98,28 @@ function HttpDirPicker({ initial, onClose, onPick }: Props) {
         }))
     : []
 
+  const folderIcon = (
+    <svg width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path
+        d="M1.5 3.5A1.5 1.5 0 0 1 3 2h2.6l1.2 1.5H11a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 11 12H3a1.5 1.5 0 0 1-1.5-1.5v-7Z"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+
   return (
     <Modal
       title="选择保存目录"
       onClose={onClose}
       footer={
         <>
+          <span className="modal-actions-info picker-foot-path" title={listing?.path}>
+            {listing
+              ? `当前目录：${listing.path}`
+              : error
+                ? '当前目录不可用，可点上方主页图标回到主目录'
+                : '读取中…'}
+          </span>
           <button className="btn ghost" onClick={onClose}>
             取消
           </button>
@@ -117,12 +133,15 @@ function HttpDirPicker({ initial, onClose, onPick }: Props) {
         </>
       }
     >
-      <div className="crumbs">
-        <button className="link" onClick={() => load(listing?.home)}>
-          ~
+      <div className="crumbs" aria-label="当前路径">
+        <button className="crumb-home" onClick={() => load(listing?.home)} title="主目录">
+          <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="M2 6.4 7 2.2l5 4.2v5.1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6.4Z" strokeLinejoin="round" />
+            <path d="M5.6 12.5V8.6h2.8v3.9" strokeLinejoin="round" />
+          </svg>
         </button>
         {crumbs.map((c) => (
-          <span key={c.path}>
+          <span key={c.path} className="crumb-seg">
             <span className="sep">/</span>
             <button className="link" onClick={() => load(c.path)}>
               {c.name}
@@ -131,35 +150,68 @@ function HttpDirPicker({ initial, onClose, onPick }: Props) {
         ))}
       </div>
 
-      {loading && <p className="muted">读取中…</p>}
-      {error && <p className="error">{error}</p>}
-
-      <div className="dir-list">
-        {listing?.parent && (
-          <button className="dir-row" onClick={() => load(listing.parent || undefined)}>
-            <span className="dir-icon">
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="M7 11V3m0 0L3.5 6.5M7 3l3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </span>
-            上一级
+      {loading ? (
+        <div className="dir-list dir-skeleton" aria-hidden="true">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div className="dir-skeleton-row" key={i}>
+              <span className="skeleton dot" />
+              <span className="skeleton" style={{ width: `${46 + ((i * 17) % 34)}%` }} />
+            </div>
+          ))}
+        </div>
+      ) : error ? (
+        <div className="dir-error" role="alert">
+          <span className="dir-empty-icon">
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <circle cx="10" cy="10" r="7.5" />
+              <path d="M10 6v4.6" strokeLinecap="round" />
+              <circle cx="10" cy="13.6" r="0.9" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <p className="notice err small">{error}</p>
+          <button className="btn small" onClick={() => load(initial)}>
+            重试
           </button>
-        )}
-        {listing?.dirs.map((d) => (
-          <button key={d.path} className="dir-row" onClick={() => load(d.path)}>
-            <span className="dir-icon">
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path
-                  d="M1.5 3.5A1.5 1.5 0 0 1 3 2h2.6l1.2 1.5H11a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 11 12H3a1.5 1.5 0 0 1-1.5-1.5v-7Z"
-                  strokeLinejoin="round"
-                />
+        </div>
+      ) : (
+        <div className="dir-list">
+          {listing?.parent && (
+            <button className="dir-row" onClick={() => load(listing.parent || undefined)}>
+              <span className="dir-icon muted-icon">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <path d="M7 11V3m0 0L3.5 6.5M7 3l3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+              <span className="dir-name">上一级</span>
+            </button>
+          )}
+          {listing?.dirs.map((d) => (
+            <button key={d.path} className="dir-row" onClick={() => load(d.path)} title={d.path}>
+              <span className="dir-icon">{folderIcon}</span>
+              <span className="dir-name">{d.name}</span>
+              <svg
+                className="dir-chevron"
+                width="11"
+                height="11"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                aria-hidden="true"
+              >
+                <path d="M4.5 2.5 8 6l-3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-            </span>
-            {d.name}
-          </button>
-        ))}
-        {listing && listing.dirs.length === 0 && <p className="muted">这里没有子目录</p>}
-      </div>
+            </button>
+          ))}
+          {listing && listing.dirs.length === 0 && (
+            <div className="dir-empty">
+              <span className="dir-empty-icon">{folderIcon}</span>
+              <strong>没有子目录</strong>
+              <span>可以直接点右下角「用这个目录」选择当前路径</span>
+            </div>
+          )}
+        </div>
+      )}
     </Modal>
   )
 }

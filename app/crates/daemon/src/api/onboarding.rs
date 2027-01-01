@@ -56,13 +56,18 @@ pub async fn status(State(st): State<AppState>) -> Json<Value> {
     let kernel_ready = kernel.is_some() && st.kernel_version().is_some();
     // 有 x86_64 版也能跑（Rosetta），但引导里仍标记为「建议换原生版」。
     let ffmpeg_ready = ffmpeg.is_some();
+    let aria2 = st.aria2.binary_status();
+    let aria2_ready = aria2.path.is_some();
+    let save_dir_ready = save_dir["ready"].as_bool().unwrap_or(false);
+    // 每种下载类型依赖不同引擎：没有流媒体内核时，aria2 仍可完成 HTTP/BT 下载。
+    let ready = save_dir_ready && (kernel_ready || aria2_ready);
 
     Json(json!({
         "completed": onboarding.completed,
         "skippedAt": onboarding.skipped_at,
         "completedAt": onboarding.completed_at,
         "dismissed": onboarding.dismissed(),
-        "ready": kernel_ready && ffmpeg_ready && save_dir["ready"].as_bool().unwrap_or(false),
+        "ready": ready,
         "steps": {
             "kernel": {
                 "ready": kernel_ready,
@@ -76,6 +81,12 @@ pub async fn status(State(st): State<AppState>) -> Json<Value> {
                 "version": ffmpeg_report.version,
                 "needsRosetta": ffmpeg_report.needs_rosetta,
                 "native": native,
+            },
+            "aria2": {
+                "ready": aria2_ready,
+                "path": aria2.path.map(|p| p.display().to_string()),
+                "version": aria2.version,
+                "running": aria2.running,
             },
             "saveDir": save_dir,
         },

@@ -138,8 +138,13 @@ impl AppConfig {
     pub fn boot(args: &Args) -> Result<Self> {
         let data_dir = args.effective_data_dir()?;
         fs::create_dir_all(&data_dir)?;
+        // 数据目录里有任务 Cookie、代理凭据、aria2 RPC secret 等敏感信息，
+        // 目录本身设为 0700，避免同机其他用户读取子文件。
+        set_private_dir(&data_dir);
         for sub in ["kernels", "jobs", "probes"] {
-            fs::create_dir_all(data_dir.join(sub))?;
+            let dir = data_dir.join(sub);
+            fs::create_dir_all(&dir)?;
+            set_private_dir(&dir);
         }
         let token = load_or_create_token(&data_dir.join("token"))?;
         Ok(Self {
@@ -172,6 +177,10 @@ impl AppConfig {
     }
 }
 
+fn set_private_dir(path: &Path) {
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
 /// token 落盘（0600），保证同一用户再次启动时浏览器 cookie 仍然有效。
 fn load_or_create_token(path: &Path) -> Result<String> {
     if let Ok(s) = fs::read_to_string(path) {
@@ -188,7 +197,7 @@ fn load_or_create_token(path: &Path) -> Result<String> {
     Ok(token)
 }
 
-fn random_hex(n: usize) -> String {
+pub fn random_hex(n: usize) -> String {
     use std::io::Read;
     let mut buf = vec![0u8; n];
     if let Ok(mut f) = fs::File::open("/dev/urandom") {

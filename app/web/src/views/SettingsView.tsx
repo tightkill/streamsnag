@@ -1,23 +1,43 @@
-import { useEffect, useState } from 'react'
-import { api, humanBytes } from '../api'
+import { useEffect, useRef, useState } from 'react'
+import { useTheme, type ThemeMode } from '../theme'
+import { api, fileToBase64, humanBytes } from '../api'
 import type {
+  EngineStatusResponse,
   FfmpegSource,
   Health,
   KernelList,
+  P2POptions,
   ReleaseInfo,
   ResolvedProxy,
   Settings,
   SystemInfo,
+  TrackerStatusResponse,
 } from '../types'
 import { DirPicker } from '../components/DirPicker'
 import { AdvancedFields } from '../components/AdvancedFields'
 import { withAdvancedDefaults } from '../advanced'
 import { RELEASES_PAGE_URL, inShell, type Updater } from '../updater'
 
-type Section = 'service' | 'download' | 'advanced' | 'network' | 'merge' | 'storage' | 'kernel'
+type Section = 'service' | 'engines' | 'appearance' | 'download' | 'p2p' | 'advanced' | 'network' | 'merge' | 'storage'
 
 function normalizeSettings(s: Settings): Settings {
-  return { ...s, advanced: withAdvancedDefaults(s.advanced) }
+  return {
+    ...s,
+    advanced: withAdvancedDefaults(s.advanced),
+    p2p: {
+      enableDht: s.p2p?.enableDht ?? true,
+      enablePex: s.p2p?.enablePex ?? true,
+      enableLpd: s.p2p?.enableLpd ?? false,
+      maxPeers: s.p2p?.maxPeers ?? 55,
+      listenPort: s.p2p?.listenPort ?? 0,
+      seedTime: s.p2p?.seedTime ?? 0,
+      uploadLimit: s.p2p?.uploadLimit ?? '',
+      downloadLimit: s.p2p?.downloadLimit ?? '',
+      trackers: s.p2p?.trackers ?? [],
+      trackerUrls: s.p2p?.trackerUrls ?? [],
+      trackerUpdateIntervalHours: s.p2p?.trackerUpdateIntervalHours ?? 24,
+    },
+  }
 }
 
 /** 路径太长：只保留末尾两三层，完整路径放 title 里 */
@@ -51,15 +71,86 @@ function transferLabel(stage: string): string {
   }
 }
 
-const SECTIONS: { key: Section; label: string }[] = [
-  { key: 'service', label: '服务' },
-  { key: 'download', label: '下载' },
-  { key: 'advanced', label: '高级参数' },
-  { key: 'network', label: '网络与代理' },
-  { key: 'merge', label: '合并与工具' },
-  { key: 'storage', label: '存储' },
-  { key: 'kernel', label: '内核' },
+const SETTINGS_ICONS: Record<Section, JSX.Element> = {
+  service: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <rect x="2" y="2.5" width="12" height="4.2" rx="1.4" />
+      <rect x="2" y="9.3" width="12" height="4.2" rx="1.4" />
+      <path d="M4.5 4.6h.01M4.5 11.4h.01" strokeLinecap="round" strokeWidth="1.8" />
+    </svg>
+  ),
+  engines: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.6" />
+      <path d="M6.6 1.8v2.8M9.4 1.8v2.8M6.6 11.4v2.8M9.4 11.4v2.8M1.8 6.6h2.8M1.8 9.4h2.8M11.4 6.6h2.8M11.4 9.4h2.8" strokeLinecap="round" />
+    </svg>
+  ),
+  download: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <path d="M8 2.4v7.2m0 0L5.2 6.8M8 9.6l2.8-2.8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2.6 10.6v1.8a1.4 1.4 0 0 0 1.4 1.4h8a1.4 1.4 0 0 0 1.4-1.4v-1.8" strokeLinecap="round" />
+    </svg>
+  ),
+  p2p: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <circle cx="4" cy="3.6" r="1.7" />
+      <circle cx="12" cy="6.2" r="1.7" />
+      <circle cx="6" cy="12.4" r="1.7" />
+      <path d="m5.1 4.8 5 1M4.8 5.2l.9 5.4M11.7 7.6l-4.3 3.6" strokeLinecap="round" />
+    </svg>
+  ),
+  network: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <circle cx="8" cy="8" r="5.8" />
+      <path d="M2.2 8h11.6M8 2.2c1.8 1.7 2.7 3.7 2.7 5.8S9.8 12.1 8 13.8M8 2.2C6.2 3.9 5.3 5.9 5.3 8s.9 4.1 2.7 5.8" />
+    </svg>
+  ),
+  merge: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <rect x="1.8" y="3" width="12.4" height="10" rx="2" />
+      <path d="M1.8 6.2h12.4M6.2 6.2v6.8M9.8 6.2v6.8" />
+      <path d="M4 1.6v1.4M12 1.6v1.4M4 13v1.4M12 13v1.4" strokeLinecap="round" opacity="0.55" />
+    </svg>
+  ),
+  storage: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <rect x="2" y="3" width="12" height="4.4" rx="1.5" />
+      <rect x="2" y="8.6" width="12" height="4.4" rx="1.5" />
+      <path d="M4.6 5.2h.01M4.6 10.8h.01" strokeLinecap="round" strokeWidth="1.9" />
+    </svg>
+  ),
+  appearance: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <circle cx="8" cy="8" r="5.6" />
+      <path d="M8 2.4a5.6 5.6 0 0 1 0 11.2V2.4Z" fill="currentColor" stroke="none" />
+    </svg>
+  ),
+  advanced: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <path d="M2.4 4.2h11.2M2.4 8h11.2M2.4 11.8h11.2" strokeLinecap="round" />
+      <circle cx="5.4" cy="4.2" r="1.5" fill="var(--bg-surface)" />
+      <circle cx="10.4" cy="8" r="1.5" fill="var(--bg-surface)" />
+      <circle cx="6.4" cy="11.8" r="1.5" fill="var(--bg-surface)" />
+    </svg>
+  ),
+}
+
+const SECTIONS: { key: Section; label: string; group: string }[] = [
+  { key: 'service', label: '服务', group: '概览' },
+  { key: 'engines', label: '引擎与内核', group: '概览' },
+  { key: 'download', label: '下载', group: '下载与网络' },
+  { key: 'p2p', label: 'P2P / BT', group: '下载与网络' },
+  { key: 'network', label: '网络与代理', group: '下载与网络' },
+  { key: 'merge', label: '合并与工具', group: '下载与网络' },
+  { key: 'storage', label: '存储', group: '系统' },
+  { key: 'appearance', label: '外观', group: '系统' },
+  { key: 'advanced', label: '高级参数', group: '系统' },
 ]
+
+const SECTION_GROUPS = ['概览', '下载与网络', '系统'].map((name) => ({
+  name,
+  items: SECTIONS.filter((s) => s.group === name),
+}))
 
 export interface TransferState {
   scope: 'ffmpeg' | 'kernel'
@@ -102,8 +193,14 @@ export function SettingsView({
   const [draft, setDraft] = useState<Settings>(() => normalizeSettings(settings))
   const [saving, setSaving] = useState(false)
   const [dirOpen, setDirOpen] = useState(false)
+  const [savedTick, setSavedTick] = useState(0)
 
   useEffect(() => setDraft(normalizeSettings(settings)), [settings])
+
+  // 切换二级分类时回到页面顶部，避免停留在上一页的滚动位置
+  useEffect(() => {
+    document.querySelector('.main')?.scrollTo({ top: 0 })
+  }, [section])
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(cleanSettings)
   const patch = (p: Partial<Settings>) => setDraft({ ...draft, ...p })
@@ -112,6 +209,7 @@ export function SettingsView({
     setSaving(true)
     try {
       await onSave(draft)
+      setSavedTick((t) => t + 1)
       toast('设置已保存')
     } catch (e) {
       toast((e as Error).message)
@@ -157,15 +255,24 @@ export function SettingsView({
       </div>
 
       <div className="settings-layout">
-        <nav className="settings-nav">
-          {SECTIONS.map((s) => (
-            <button
-              key={s.key}
-              className={section === s.key ? 'active' : ''}
-              onClick={() => setSection(s.key)}
-            >
-              {s.label}
-            </button>
+        <nav className="settings-nav" aria-label="设置分类">
+          {SECTION_GROUPS.map((group) => (
+            <div className="settings-nav-group" key={group.name}>
+              <div className="settings-nav-title">{group.name}</div>
+              {group.items.map((s) => (
+                <button
+                  key={s.key}
+                  className={section === s.key ? 'active' : ''}
+                  aria-current={section === s.key ? 'page' : undefined}
+                  onClick={() => setSection(s.key)}
+                >
+                  <span className="settings-nav-icon" aria-hidden="true">
+                    {SETTINGS_ICONS[s.key]}
+                  </span>
+                  <span className="settings-nav-label">{s.label}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
@@ -190,9 +297,21 @@ export function SettingsView({
               )}
             </>
           )}
+          {section === 'engines' && (
+            <>
+              <EnginesSection
+                health={health}
+                onReloadHealth={onReloadHealth}
+                onPickSection={(key) => setSection(key)}
+                toast={toast}
+              />
+              <KernelSection health={health} toast={toast} transfer={transfer} />
+            </>
+          )}
           {section === 'download' && (
             <DownloadSection draft={draft} patch={patch} onPickDir={() => setDirOpen(true)} />
           )}
+          {section === 'p2p' && <P2PSection draft={draft} patch={patch} saveTick={savedTick} toast={toast} />}
           {section === 'advanced' && <AdvancedSection draft={draft} patch={patch} />}
           {section === 'network' && <NetworkSection draft={draft} patch={patch} />}
           {section === 'merge' && (
@@ -217,9 +336,7 @@ export function SettingsView({
               toast={toast}
             />
           )}
-          {section === 'kernel' && (
-            <KernelSection health={health} toast={toast} transfer={transfer} />
-          )}
+          {section === 'appearance' && <AppearanceSection />}
         </div>
       </div>
 
@@ -234,6 +351,287 @@ export function SettingsView({
         />
       )}
     </div>
+  )
+}
+
+/* ---------------- 外观 ---------------- */
+
+const THEME_OPTIONS: {
+  value: ThemeMode
+  label: string
+  desc: string
+  preview: 'system' | 'light' | 'dark'
+}[] = [
+  { value: 'system', label: '跟随系统', desc: '随 macOS 外观自动切换', preview: 'system' },
+  { value: 'light', label: '浅色', desc: '明亮的浅色工作区', preview: 'light' },
+  { value: 'dark', label: '深色', desc: '低亮度深色界面，适合夜间', preview: 'dark' },
+]
+
+function AppearanceSection() {
+  const { mode, setMode } = useTheme()
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>外观</h2>
+          <p className="muted small">
+            选择界面主题。外观设置立即生效并保存在本机，不需要点右上角「保存」。
+          </p>
+        </div>
+      </div>
+
+      <div className="theme-options" role="radiogroup" aria-label="界面主题">
+        {THEME_OPTIONS.map((opt) => {
+          const active = mode === opt.value
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              className={`theme-option${active ? ' active' : ''}`}
+              onClick={() => setMode(opt.value)}
+            >
+              <span className={`theme-preview ${opt.preview}`} aria-hidden="true">
+                <span className="theme-preview-side" />
+                <span className="theme-preview-main">
+                  <span className="theme-preview-bar" />
+                  <span className="theme-preview-card" />
+                  <span className="theme-preview-card short" />
+                </span>
+              </span>
+              <span className="theme-option-text">
+                <strong>
+                  {opt.label}
+                  {active && (
+                    <span className="theme-check" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.9">
+                        <path d="M2.5 6.4 5 8.9l4.5-5.2" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </span>
+                  )}
+                </strong>
+                <small>{opt.desc}</small>
+              </span>
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="hint" style={{ marginTop: 14 }}>
+        深色模式同样适用于在线播放弹窗与独立播放窗口；如果系统启用了「减弱动态效果」，界面动效会自动关闭。
+      </div>
+    </section>
+  )
+}
+
+/* ---------------- 引擎与引导 ---------------- */
+
+function EnginesSection({
+  health,
+  onReloadHealth,
+  onPickSection,
+  toast,
+}: {
+  health?: Health | null
+  onReloadHealth?: () => void
+  onPickSection: (section: Section) => void
+  toast: (msg: string) => void
+}) {
+  const [info, setInfo] = useState<EngineStatusResponse | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [action, setAction] = useState<'' | 'brew' | 'import'>('')
+  const [error, setError] = useState('')
+  const aria2InputRef = useRef<HTMLInputElement>(null)
+
+  const reload = async () => {
+    setLoading(true)
+    try {
+      setInfo(await api.engines())
+      onReloadHealth?.()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void reload()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const installBrew = async () => {
+    setAction('brew')
+    setError('')
+    try {
+      const r = await api.installAria2Brew()
+      toast(r.alreadyInstalled ? 'aria2 已就绪' : `aria2 ${r.version || ''} 已通过 Homebrew 安装`)
+      await reload()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  const importBinary = async (file: File) => {
+    if (file.size > 96 * 1024 * 1024) {
+      setError('文件过大（上限 96MB）')
+      return
+    }
+    setAction('import')
+    setError('')
+    try {
+      const base64 = await fileToBase64(file)
+      const r = await api.importAria2(file.name, base64)
+      toast(`已导入 aria2c ${r.version || ''}`)
+      await reload()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  const kernelReady = info?.kernel.ready ?? !!health?.kernel.version
+  const ffmpegReady = info?.ffmpeg.ready ?? !!health?.ffmpeg?.path
+  const aria2 = info?.aria2
+  const aria2Ready = aria2?.ready ?? !!health?.aria2?.available
+  const brewAvailable = info?.brew.available ?? false
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>下载引擎</h2>
+          <p className="muted small">
+            拾流按任务类型使用不同引擎；这里统一检查并补齐缺失的组件，流媒体内核的版本管理在下方。
+          </p>
+        </div>
+        <button className="btn ghost small" onClick={() => void reload()} disabled={loading}>
+          {loading ? '检测中…' : '重新检测'}
+        </button>
+      </div>
+
+      {error && (
+        <p className="notice small" style={{ marginBottom: 12 }}>
+          {error}
+        </p>
+      )}
+
+      <div className="engine-list">
+        <div className="engine-item">
+          <div className="engine-head">
+            <div>
+              <strong>流媒体内核 N_m3u8DL-RE</strong>
+              <div className="faint small">m3u8 / MPD 解析、选流、混流与边下边播</div>
+            </div>
+            <span className={`chip ${kernelReady ? 'ok' : 'warn'}`}>
+              {kernelReady ? health?.kernel.version?.split('+')[0] || '已就绪' : '未安装'}
+            </span>
+          </div>
+          {!kernelReady && (
+            <div className="engine-actions">
+              <span className="faint small">在下方「流媒体内核」卡片一键安装或切换版本</span>
+              <button
+                className="btn small"
+                onClick={() =>
+                  document
+                    .getElementById('kernel-card')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
+                跳转到内核安装
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="engine-item">
+          <div className="engine-head">
+            <div>
+              <strong>ffmpeg</strong>
+              <div className="faint small">音视频合并 / 混流（流媒体任务需要）</div>
+            </div>
+            <span className={`chip ${ffmpegReady ? 'ok' : 'warn'}`}>
+              {ffmpegReady ? info?.ffmpeg.arch || health?.ffmpeg?.arch || '已就绪' : '未安装'}
+            </span>
+          </div>
+          {!ffmpegReady && (
+            <div className="engine-actions">
+              <span className="faint small">在「合并与工具」页一键安装原生静态版</span>
+              <button className="btn small" onClick={() => onPickSection('merge')}>
+                前往安装 ffmpeg
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="engine-item">
+          <div className="engine-head">
+            <div>
+              <strong>aria2（普通 HTTP / 磁力 BT / .torrent）</strong>
+              <div className="faint small">
+                {aria2Ready
+                  ? `已就绪 · ${aria2?.version || health?.aria2?.version || '版本未知'}${
+                      aria2?.running || health?.aria2?.running ? ' · 运行中' : ''
+                    }${aria2?.path ? ` · ${aria2.path}` : ''}`
+                  : '未找到 aria2c：可用 Homebrew 安装，或导入本机 aria2c 二进制'}
+              </div>
+            </div>
+            <span className={`chip ${aria2Ready ? 'ok' : 'warn'}`}>
+              {aria2Ready ? '已就绪' : '未安装'}
+            </span>
+          </div>
+          <div className="engine-actions">
+            {!aria2Ready && brewAvailable && (
+              <button
+                className="btn primary small"
+                disabled={action !== ''}
+                onClick={() => void installBrew()}
+              >
+                {action === 'brew' ? 'Homebrew 安装中…' : '用 Homebrew 安装 aria2'}
+              </button>
+            )}
+            <button
+              className="btn small"
+              disabled={action !== ''}
+              onClick={() => aria2InputRef.current?.click()}
+            >
+              {action === 'import' ? '导入中…' : aria2Ready ? '更换 aria2c 二进制' : '导入 aria2c 二进制'}
+            </button>
+            <input
+              ref={aria2InputRef}
+              type="file"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void importBinary(file)
+              }}
+            />
+          </div>
+          {!aria2Ready && (
+            <div className="hint" style={{ marginTop: 8 }}>
+              {brewAvailable ? (
+                <>
+                  也可在终端执行 <code>brew install aria2</code>，或把可执行文件放到{' '}
+                  <code>{aria2?.managedPath || '<数据目录>/bin/aria2c'}</code>。
+                </>
+              ) : (
+                <>
+                  未检测到 Homebrew：请先安装 Homebrew，或下载/编译 aria2c 后通过「导入 aria2c 二进制」放到{' '}
+                  <code>{aria2?.managedPath || '<数据目录>/bin/aria2c'}</code>。
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+      </div>
+    </section>
   )
 }
 
@@ -307,8 +705,16 @@ function ServiceSection({
         <code>{health?.version || '—'}</code>
       </div>
       <div className="kv">
-        <span>下载内核</span>
+        <span>流媒体内核</span>
         <code>{health?.kernel.version?.split('+')[0] || '未就绪'}</code>
+      </div>
+      <div className="kv">
+        <span>aria2（HTTP / BT）</span>
+        <code title={health?.aria2?.path || ''}>
+          {health?.aria2?.available
+            ? `已就绪 ${health.aria2.version || ''}${health.aria2.running ? ' · 运行中' : ''}`
+            : '未找到 aria2c'}
+        </code>
       </div>
       <div className="kv">
         <span>数据目录</span>
@@ -479,58 +885,57 @@ function DownloadSection({
   return (
     <section className="card">
       <h2>下载调度</h2>
-
-      <div className="field">
-        <label>同时下载</label>
-        <div className="row">
-          <input
-            type="number"
-            min={1}
-            max={8}
-            style={{ width: 90 }}
-            value={jobs.maxConcurrent}
-            onChange={(e) => setJobs({ maxConcurrent: Math.max(1, Number(e.target.value) || 1) })}
-          />
-          <span className="muted small">个任务，超出的排队</span>
+      <div className="form-grid">
+        <div className="form-field">
+          <label>同时下载</label>
+          <div className="row">
+            <input
+              type="number"
+              min={1}
+              max={8}
+              style={{ width: 96 }}
+              value={jobs.maxConcurrent}
+              onChange={(e) => setJobs({ maxConcurrent: Math.max(1, Number(e.target.value) || 1) })}
+            />
+            <span className="muted small">个任务，超出的排队</span>
+          </div>
+        </div>
+        <div className="form-field">
+          <label>单任务线程</label>
+          <div className="row">
+            <input
+              type="number"
+              min={1}
+              max={32}
+              style={{ width: 96 }}
+              value={jobs.threads}
+              onChange={(e) => setJobs({ threads: Math.max(1, Number(e.target.value) || 1) })}
+            />
+            <span className="muted small">总连接数 ≈ 并发 × 线程</span>
+          </div>
+        </div>
+        <div className="form-field full">
+          <label>默认保存目录</label>
+          <div className="row">
+            <input
+              className="grow"
+              placeholder="留空则用 ~/Movies"
+              value={draft.storage.defaultSaveDir}
+              onChange={(e) =>
+                patch({ storage: { ...draft.storage, defaultSaveDir: e.target.value } })
+              }
+            />
+            <button className="btn" onClick={onPickDir}>
+              选择
+            </button>
+          </div>
+          <div className="hint">
+            没有最近下载记录时，新建任务预填这个目录；单次下载仍可手动更换
+          </div>
         </div>
       </div>
 
-      <div className="field">
-        <label>单任务线程</label>
-        <div className="row">
-          <input
-            type="number"
-            min={1}
-            max={32}
-            style={{ width: 90 }}
-            value={jobs.threads}
-            onChange={(e) => setJobs({ threads: Math.max(1, Number(e.target.value) || 1) })}
-          />
-          <span className="muted small">总连接数 ≈ 并发 × 线程</span>
-        </div>
-      </div>
-
-      <div className="field">
-        <label>默认保存目录</label>
-        <div className="row">
-          <input
-            className="grow"
-            placeholder="留空则用 ~/Movies"
-            value={draft.storage.defaultSaveDir}
-            onChange={(e) =>
-              patch({ storage: { ...draft.storage, defaultSaveDir: e.target.value } })
-            }
-          />
-          <button className="btn" onClick={onPickDir}>
-            选择
-          </button>
-        </div>
-        <div className="hint">
-          没有最近下载记录时，新建任务预填这个目录；单次下载仍可手动更换
-        </div>
-      </div>
-
-      <label className="radio-row" style={{ marginTop: 10 }}>
+      <label className="radio-row" style={{ marginTop: 16 }}>
         <input
           type="checkbox"
           checked={jobs.autoResume}
@@ -542,6 +947,314 @@ function DownloadSection({
         </span>
       </label>
     </section>
+  )
+}
+
+/* ---------------- P2P / BT ---------------- */
+function fmtTrackerTime(ms?: number | null): string {
+  if (!ms) return '尚未更新'
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function P2PSection({
+  draft,
+  patch,
+  saveTick = 0,
+  toast,
+}: {
+  draft: Settings
+  patch: (p: Partial<Settings>) => void
+  saveTick?: number
+  toast: (msg: string) => void
+}) {
+  const p2p = draft.p2p
+  const setP2p = (p: Partial<P2POptions>) => patch({ p2p: { ...p2p, ...p } })
+  const [trackerStatus, setTrackerStatus] = useState<TrackerStatusResponse | null>(null)
+  const [trackerLoading, setTrackerLoading] = useState(false)
+  const [trackerRefreshing, setTrackerRefreshing] = useState(false)
+  const [trackerError, setTrackerError] = useState('')
+
+  const loadTrackerStatus = async () => {
+    setTrackerLoading(true)
+    try {
+      setTrackerStatus(await api.trackersStatus())
+      setTrackerError('')
+    } catch (e) {
+      setTrackerError((e as Error).message)
+    } finally {
+      setTrackerLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadTrackerStatus()
+  }, [])
+
+  // 保存设置后后台可能正在刷新订阅列表，稍后重新读取状态
+  useEffect(() => {
+    if (!saveTick) return
+    let cancelled = false
+    const reload = () => {
+      if (!cancelled) void loadTrackerStatus()
+    }
+    const t1 = window.setTimeout(reload, 1200)
+    const t2 = window.setTimeout(reload, 4200)
+    return () => {
+      cancelled = true
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
+  }, [saveTick])
+
+  const refreshTrackers = async () => {
+    setTrackerRefreshing(true)
+    setTrackerError('')
+    try {
+      const r = await api.refreshTrackers()
+      setTrackerStatus(r.status)
+      if (r.ok) {
+        toast(`Tracker 列表已更新：远程 ${r.status.remoteCount} 条，手动 ${r.status.manualCount} 条`)
+      } else {
+        const failed = r.status.sources.find((s) => !s.ok)
+        toast(`Tracker 列表更新失败${failed?.error ? `：${failed.error}` : '（所有来源均不可用）'}`)
+      }
+    } catch (e) {
+      const msg = (e as Error).message
+      setTrackerError(msg)
+      toast(msg)
+    } finally {
+      setTrackerRefreshing(false)
+    }
+  }
+
+  return (
+      <section className="card">
+        <h2>P2P / BT（aria2 引擎）</h2>
+        <p className="muted small">
+          用于磁力 / BT 任务。P2P 网络可能暴露本机 IP；HTTP 代理不等于匿名代理，peer 流量不会走 HTTP 代理。
+        </p>
+
+        <label className="radio-row">
+          <input type="checkbox" checked={p2p.enableDht} onChange={(e) => setP2p({ enableDht: e.target.checked })} />
+          <span>
+            <strong>启用 DHT</strong>
+            <span className="muted small"> · 没有 Tracker 时也能找 peer</span>
+          </span>
+        </label>
+        <label className="radio-row">
+          <input type="checkbox" checked={p2p.enablePex} onChange={(e) => setP2p({ enablePex: e.target.checked })} />
+          <span>
+            <strong>启用 Peer Exchange（PEX）</strong>
+            <span className="muted small"> · 从已连接 peer 交换节点信息</span>
+          </span>
+        </label>
+        <label className="radio-row">
+          <input type="checkbox" checked={p2p.enableLpd} onChange={(e) => setP2p({ enableLpd: e.target.checked })} />
+          <span>
+            <strong>启用局域网发现（LPD）</strong>
+            <span className="muted small"> · 默认关闭</span>
+          </span>
+        </label>
+
+        <div className="form-grid cols-3" style={{ marginTop: 18 }}>
+          <div className="form-field">
+            <label>最大 peer 数</label>
+            <input
+              type="number"
+              min={1}
+              max={500}
+              value={p2p.maxPeers}
+              onChange={(e) => setP2p({ maxPeers: Math.max(1, Math.min(500, Number(e.target.value) || 1)) })}
+            />
+          </div>
+          <div className="form-field">
+            <label>监听端口</label>
+            <input
+              type="number"
+              min={0}
+              max={65535}
+              value={p2p.listenPort}
+              onChange={(e) => setP2p({ listenPort: Math.max(0, Math.min(65535, Number(e.target.value) || 0)) })}
+            />
+            <div className="hint">0 为 aria2 默认端口段；修改后需重启 aria2</div>
+          </div>
+          <div className="form-field">
+            <label>完成后做种（分钟）</label>
+            <input
+              type="number"
+              min={0}
+              max={10080}
+              value={p2p.seedTime}
+              onChange={(e) => setP2p({ seedTime: Math.max(0, Number(e.target.value) || 0) })}
+            />
+            <div className="hint">0 表示下载完成即停止做种</div>
+          </div>
+        </div>
+
+        <div className="form-grid" style={{ marginTop: 16 }}>
+          <div className="form-field">
+            <label>全局下载限速（aria2）</label>
+            <input
+              placeholder="例如 5M、500K；留空不限速"
+              value={p2p.downloadLimit}
+              onChange={(e) => setP2p({ downloadLimit: e.target.value })}
+            />
+          </div>
+          <div className="form-field">
+            <label>全局上传限速</label>
+            <input
+              placeholder="例如 100K；留空不限速"
+              value={p2p.uploadLimit}
+              onChange={(e) => setP2p({ uploadLimit: e.target.value })}
+            />
+          </div>
+        </div>
+
+        <div className="p2p-trackers">
+          <div className="form-field">
+            <label htmlFor="p2p-trackers">自定义 Tracker 列表（手动）</label>
+            <textarea
+              id="p2p-trackers"
+              className="headers-input"
+              rows={4}
+              spellCheck={false}
+              placeholder={'每行一个 Tracker 地址，例如：\nudp://tracker.example.org:1337/announce\nhttp://tracker.example.org:80/announce'}
+              value={(p2p.trackers || []).join('\n')}
+              onChange={(e) => setP2p({ trackers: e.target.value.split('\n') })}
+            />
+            <div className="hint">
+              固定 Tracker 列表：应用到之后新建的磁力 / .torrent 任务（通过 aria2 的{' '}
+              <code>bt-tracker</code>），与种子自带 Tracker 及下方动态订阅列表合并去重。支持{' '}
+              <code>udp://</code>、<code>http(s)://</code>、<code>ws(s)://</code>，最多 100 条；已有任务需重新添加后生效。
+            </div>
+          </div>
+        </div>
+
+        <div className="p2p-trackers">
+          <div className="p2p-trackers-head">
+            <div>
+              <h3>动态 Tracker 列表（远程订阅）</h3>
+              <p className="muted small">
+                从远程纯文本列表定时拉取 Tracker 并缓存到本机；保存订阅地址后会立即拉取一次，新建 BT / 磁力任务前若已过期也会自动刷新。
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn small"
+              disabled={trackerRefreshing || trackerLoading || !(p2p.trackerUrls || []).some((u) => u.trim())}
+              onClick={() => void refreshTrackers()}
+            >
+              {trackerRefreshing ? (
+                <>
+                  <span className="spinner" aria-hidden="true" />
+                  更新中…
+                </>
+              ) : (
+                '立即更新'
+              )}
+            </button>
+          </div>
+
+          <div className="form-grid">
+            <div className="form-field full">
+              <label htmlFor="p2p-tracker-urls">订阅地址</label>
+              <textarea
+                id="p2p-tracker-urls"
+                className="headers-input"
+                rows={3}
+                spellCheck={false}
+                placeholder={'每行一个 http(s) 文本地址，例如：\nhttps://example.org/trackers.txt'}
+                value={(p2p.trackerUrls || []).join('\n')}
+                onChange={(e) => setP2p({ trackerUrls: e.target.value.split('\n') })}
+              />
+              <div className="hint">
+                每行一个地址，最多 10 个；文件内容为纯文本 Tracker 列表（按空白 / 逗号 / 分号分隔，空白行和无法识别的条目会被忽略）。修改订阅地址或间隔后请先点右上角「保存」，再点「立即更新」。
+              </div>
+            </div>
+          </div>
+
+          <div className="form-field" style={{ marginTop: 14, maxWidth: 240 }}>
+            <label htmlFor="p2p-tracker-interval">自动更新间隔（小时）</label>
+            <input
+              id="p2p-tracker-interval"
+              type="number"
+              min={0}
+              max={168}
+              value={p2p.trackerUpdateIntervalHours}
+              onChange={(e) =>
+                setP2p({
+                  trackerUpdateIntervalHours: Math.max(0, Math.min(168, Number(e.target.value) || 0)),
+                })
+              }
+            />
+            <div className="hint">
+              0 表示不自动刷新（仅保存订阅地址或手动更新时拉取）；默认 24，最大 168 小时。
+            </div>
+          </div>
+
+          <div className="tracker-status" aria-live="polite">
+            <div className="tracker-status-head">
+              <span className={`chip ${trackerStatus?.stale ? 'warn' : trackerStatus?.remoteCount ? 'ok' : ''}`}>
+                {trackerStatus?.stale
+                  ? '待更新订阅'
+                  : trackerStatus?.remoteCount
+                    ? '订阅已生效'
+                    : '尚未拉取订阅'}
+              </span>
+              <span className="tracker-stat">
+                手动 <b>{trackerStatus?.manualCount ?? 0}</b> 条
+              </span>
+              <span className="tracker-stat">
+                远程 <b>{trackerStatus?.remoteCount ?? 0}</b> 条
+              </span>
+              <span className="tracker-stat muted">
+                最后更新：{fmtTrackerTime(trackerStatus?.updatedAt)}
+              </span>
+            </div>
+
+            {trackerError && <p className="notice err small" style={{ marginTop: 10 }}>{trackerError}</p>}
+
+            {trackerStatus && trackerStatus.sources.length > 0 && (
+              <ul className="tracker-sources">
+                {trackerStatus.sources.map((src) => (
+                  <li key={src.url} className={src.ok ? 'ok' : 'err'}>
+                    <span className="tracker-source-dot" aria-hidden="true" />
+                    <code className="tracker-source-url" title={src.url}>
+                      {src.url}
+                    </code>
+                    <span className="tracker-source-result">
+                      {src.ok ? `${src.count} 条` : src.error || '拉取失败'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {trackerStatus && trackerStatus.urls.length > 0 && trackerStatus.sources.length === 0 && (
+              <p className="hint" style={{ marginTop: 10 }}>
+                已配置 {trackerStatus.urls.length} 个订阅地址，保存后会自动拉取；也可以点击「立即更新」。
+              </p>
+            )}
+
+            {trackerStatus && trackerStatus.remoteCount > 0 && trackerStatus.sample.length > 0 && (
+              <div className="tracker-sample">
+                <span className="faint small">远程列表示例：</span>
+                {trackerStatus.sample.slice(0, 4).map((t) => (
+                  <code key={t} title={t}>
+                    {t}
+                  </code>
+                ))}
+                {trackerStatus.remoteCount > 4 && (
+                  <span className="faint small">等 {trackerStatus.remoteCount} 条</span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
   )
 }
 
@@ -725,36 +1438,38 @@ function MergeSection({
     <section className="card">
       <h2>合并方式</h2>
 
-      <div className="field">
-        <label>ffmpeg 输入</label>
-        <select
-          value={merge.useDemuxer ? 'demuxer' : 'auto'}
-          onChange={(e) => setMerge({ useDemuxer: e.target.value === 'demuxer' })}
-        >
-          <option value="auto">默认（本机虚拟输入，推荐）</option>
-          <option value="demuxer">concat 清单（逐段读取）</option>
-        </select>
-        <div className="hint">
-          分片特别多又出现 <code>Too many open files</code> 时再切换
+      <div className="form-grid">
+        <div className="form-field">
+          <label>ffmpeg 输入</label>
+          <select
+            value={merge.useDemuxer ? 'demuxer' : 'auto'}
+            onChange={(e) => setMerge({ useDemuxer: e.target.value === 'demuxer' })}
+          >
+            <option value="auto">默认（本机虚拟输入，推荐）</option>
+            <option value="demuxer">concat 清单（逐段读取）</option>
+          </select>
+          <div className="hint">
+            分片特别多又出现 <code>Too many open files</code> 时再切换
+          </div>
+        </div>
+
+        <div className="form-field">
+          <label>混流格式</label>
+          <select
+            value={merge.muxFormat}
+            onChange={(e) => setMerge({ muxFormat: e.target.value as 'mp4' | 'mkv' | 'none' })}
+          >
+            <option value="mp4">mp4（默认）</option>
+            <option value="mkv">mkv（兼容性更好）</option>
+            <option value="none">不混流，只留合并结果</option>
+          </select>
+          <div className="hint">
+            带 <code>timed_id3</code> 等数据轨的流，mp4 容器会失败，换 mkv 通常能过
+          </div>
         </div>
       </div>
 
-      <div className="field">
-        <label>混流格式</label>
-        <select
-          value={merge.muxFormat}
-          onChange={(e) => setMerge({ muxFormat: e.target.value as 'mp4' | 'mkv' | 'none' })}
-        >
-          <option value="mp4">mp4（默认）</option>
-          <option value="mkv">mkv（兼容性更好）</option>
-          <option value="none">不混流，只留合并结果</option>
-        </select>
-        <div className="hint">
-          带 <code>timed_id3</code> 等数据轨的流，mp4 容器会失败，换 mkv 通常能过
-        </div>
-      </div>
-
-      <label className="radio-row">
+      <label className="radio-row" style={{ marginTop: 16 }}>
         <input
           type="checkbox"
           checked={merge.binaryMerge}
@@ -808,9 +1523,9 @@ function MergeSection({
         </p>
       )}
 
-      <div className="kv" style={{ marginTop: 12 }}>
-        <span>下载源</span>
-        <div className="row" style={{ gap: 8 }}>
+      <div className="form-field" style={{ marginTop: 16 }}>
+        <label>下载源</label>
+        <div className="row wrap">
           <select
             value={draft.ffmpeg.source}
             onChange={async (e) => {
@@ -863,15 +1578,16 @@ function MergeSection({
                   ? '安装原生版'
                   : '重新安装'}
           </button>
-          <span className="faint small">
-            {!ff?.path ? '当前没有可用的 ffmpeg' : '失败自动换源，以 sha256 校验为准'}
-          </span>
+        </div>
+        <div className="hint">
+          {!ff?.path ? '当前没有可用的 ffmpeg' : '失败自动换源，以 sha256 校验为准'}
         </div>
       </div>
 
       {draft.ffmpeg.source === 'custom' && (
         <input
           className="wide-input"
+          style={{ marginTop: 12 }}
           placeholder="https://你的镜像/pypi 或完整 .whl 地址"
           value={draft.ffmpeg.customUrl}
           onChange={(e) => patch({ ffmpeg: { ...draft.ffmpeg, customUrl: e.target.value } })}
@@ -1044,8 +1760,8 @@ function KernelSection({
   }, [])
 
   return (
-    <section className="card">
-      <h2>内核</h2>
+    <section className="card" id="kernel-card">
+      <h2>流媒体内核（N_m3u8DL-RE）</h2>
 
       <div className="kv">
         <span>当前版本</span>

@@ -398,7 +398,7 @@ impl AdvancedOptions {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | ':' | '_' | '-'))
             {
-                return Err("解密密钥格式无效：每行应为 KEY 或 KID:KEY（十六进制 / Base64）".into());
+                return Err("解密密钥格式无效：每行应为 KEY 或 KID:KEY（十六进制 / base64）".into());
             }
         }
         for (expr, label) in [
@@ -547,6 +547,186 @@ impl Default for UpdaterOptions {
     }
 }
 
+/// P2P（BT/磁力）引擎设置，应用到内置 aria2 进程。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct P2POptions {
+    /// 启用 DHT（无 Tracker 时靠 DHT 找 peer）
+    pub enable_dht: bool,
+    /// 启用 Peer Exchange
+    pub enable_pex: bool,
+    /// 启用局域网发现（LPD）
+    pub enable_lpd: bool,
+    /// 单个 BT 任务最大 peer 数
+    pub max_peers: u32,
+    /// BT 监听端口；0 表示使用 aria2 默认端口段
+    pub listen_port: u32,
+    /// 下载完成后做种时长（分钟）；0 表示完成即停止
+    pub seed_time: u32,
+    /// 全局上传限速（如 100K / 1M），空串不限
+    pub upload_limit: String,
+    /// 全局下载限速（aria2 引擎全部任务），空串不限
+    pub download_limit: String,
+    /// 自定义 Tracker 列表：应用到之后新建的磁力 / .torrent 任务（aria2 bt-tracker）
+    pub trackers: Vec<String>,
+    /// 动态 Tracker 列表订阅地址（http/https 文本列表，最多 10 个）
+    pub tracker_urls: Vec<String>,
+    /// 动态 Tracker 列表自动刷新间隔（小时）；0 表示仅保存配置变更或手动更新时刷新
+    pub tracker_update_interval_hours: u32,
+}
+
+impl Default for P2POptions {
+    fn default() -> Self {
+        Self {
+            enable_dht: true,
+            enable_pex: true,
+            enable_lpd: false,
+            max_peers: 55,
+            listen_port: 0,
+            seed_time: 0,
+            upload_limit: String::new(),
+            download_limit: String::new(),
+            trackers: Vec::new(),
+            tracker_urls: Vec::new(),
+            tracker_update_interval_hours: 24,
+        }
+    }
+}
+
+impl P2POptions {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=500).contains(&self.max_peers) {
+            return Err("P2P 最大 peer 数应在 1–500 之间".into());
+        }
+        if self.listen_port != 0 && !(1024..=65535).contains(&self.listen_port) {
+            return Err("P2P 监听端口应为 0（自动）或 1024–65535".into());
+        }
+        if self.seed_time > 10080 {
+            return Err("做种时长应不超过 10080 分钟（7 天）".into());
+        }
+        for (value, label) in [(&self.upload_limit, "上传限速"), (&self.download_limit, "下载限速")] {
+            if !aria2_speed_valid(value) {
+                return Err(format!("{label}格式无效，应为整数并可带 K/M 后缀，例如 500K、5M"));
+            }
+        }
+        let trackers = self.normalized_trackers();
+        if trackers.len() > 100 {
+            return Err("自定义 Tracker 最多 100 条".into());
+        }
+        for tracker in &trackers {
+            validate_tracker_url(tracker)?;
+        }
+        let urls = self.normalized_tracker_urls();
+        if urls.len() > 10 {
+            return Err("Tracker 订阅地址最多 10 个".into());
+        }
+        for url in &urls {
+            validate_tracker_subscription_url(url)?;
+        }
+        if self.tracker_update_interval_hours > 168 {
+            return Err("Tracker 自动更新间隔应在 0–168 小时之间（0 表示仅手动更新）".into());
+        }
+        Ok(())
+    }
+
+    /// 去空白、去空行、去重后的 Tracker 列表。
+    pub fn normalized_trackers(&self) -> Vec<String> {
+        dedup_trimmed(&self.trackers, usize::MAX)
+    }
+
+    /// 去空白、去空行、去重后的 Tracker 订阅地址列表。
+    pub fn normalized_tracker_urls(&self) -> Vec<String> {
+        dedup_trimmed(&self.tracker_urls, usize::MAX)
+    }
+}
+
+fn dedup_trimmed(list: &[String], limit: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in list {
+        let value = raw.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(value)) {
+            out.push(value.to_string());
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 校验单个 Tracker 地址：udp/http/https/ws/wss，带主机名，长度受限。
+pub fn validate_tracker_url(tracker: &str) -> Result<(), String> {
+    if tracker.len() > 600 {
+        return Err(format!(
+            "Tracker 地址过长：{}…",
+            &tracker[..48.min(tracker.len())]
+        ));
+    }
+    let parsed = url::Url::parse(tracker).map_err(|_| format!("Tracker 地址无效：{tracker}"))?;
+    if !matches!(parsed.scheme(), "udp" | "http" | "https" | "ws" | "wss") {
+        return Err(format!(
+            "Tracker 仅支持 udp://、http(s):// 或 ws(s):// 地址：{tracker}"
+        ));
+    }
+    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err(format!("Tracker 缺少主机名：{tracker}"));
+    }
+    Ok(())
+}
+
+/// 校验 Tracker 列表订阅地址：仅 http/https，带主机名。
+pub fn validate_tracker_subscription_url(url: &str) -> Result<(), String> {
+    if url.len() > 600 {
+        return Err(format!("Tracker 订阅地址过长：{}…", &url[..48.min(url.len())]));
+    }
+    let parsed =
+        url::Url::parse(url).map_err(|_| format!("Tracker 订阅地址无效：{url}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "Tracker 订阅地址只支持 http:// 或 https://：{url}"
+        ));
+    }
+    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err(format!("Tracker 订阅地址缺少主机名：{url}"));
+    }
+    Ok(())
+}
+
+/// aria2 限速格式：空串或「整数 + 可选 K/M」。
+pub fn aria2_speed_valid(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    let (digits, multiplier) = match bytes.last() {
+        Some(b'K') | Some(b'k') => (&s[..s.len() - 1], Some(1024u64)),
+        Some(b'M') | Some(b'm') => (&s[..s.len() - 1], Some(1024 * 1024)),
+        _ => (s, None),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let value = digits.parse::<u64>().unwrap_or(0);
+    let total = value.saturating_mul(multiplier.unwrap_or(1));
+    total > 0
+}
+
+/// 归一化 aria2 限速串：去空白，空串视为不限速。
+pub fn normalize_aria2_speed(s: &str) -> Result<Option<String>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if !aria2_speed_valid(s) {
+        return Err(format!("限速格式无效：{s}（应为整数并可带 K/M 后缀，例如 500K、5M）"));
+    }
+    Ok(Some(s.to_string()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -560,6 +740,7 @@ pub struct Settings {
     pub onboarding: OnboardingState,
     pub updater: UpdaterOptions,
     pub advanced: AdvancedOptions,
+    pub p2p: P2POptions,
 }
 
 impl Default for Settings {
@@ -575,6 +756,7 @@ impl Default for Settings {
             onboarding: OnboardingState::default(),
             updater: UpdaterOptions::default(),
             advanced: AdvancedOptions::default(),
+            p2p: P2POptions::default(),
         }
     }
 }
@@ -598,6 +780,11 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join("settings.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
     std::fs::rename(&tmp, path(dir)).context("写入 settings.json 失败")?;
     Ok(())
 }
@@ -720,4 +907,49 @@ mod advanced_tests {
             format!("/tmp/dir-{}", MAX_RECENT_SAVE_DIRS + 2)
         );
     }
+
+    #[test]
+    fn validates_custom_trackers() {
+        let mut p2p = P2POptions::default();
+        assert!(p2p.validate().is_ok());
+        p2p.trackers = vec![
+            " udp://tracker.example:1337/announce ".into(),
+            "".into(),
+            "https://tracker.example/announce".into(),
+            "udp://TRACKER.example:1337/announce".into(),
+        ];
+        assert!(p2p.validate().is_ok());
+        assert_eq!(p2p.normalized_trackers().len(), 2);
+        p2p.trackers = vec!["ftp://tracker.example/announce".into()];
+        assert!(p2p.validate().unwrap_err().contains("仅支持"));
+        p2p.trackers = vec!["not a url".into()];
+        assert!(p2p.validate().unwrap_err().contains("无效"));
+        p2p.trackers = (0..101)
+            .map(|i| format!("udp://tracker{i}.example:1337/announce"))
+            .collect();
+        assert!(p2p.validate().unwrap_err().contains("最多 100"));
+
+        // 动态订阅地址与刷新间隔
+        let mut p2p = P2POptions::default();
+        assert_eq!(p2p.tracker_update_interval_hours, 24);
+        p2p.tracker_urls = vec![
+            " https://example.com/trackers.txt ".into(),
+            "".into(),
+            "https://EXAMPLE.com/trackers.txt".into(),
+        ];
+        assert!(p2p.validate().is_ok());
+        assert_eq!(p2p.normalized_tracker_urls(), vec!["https://example.com/trackers.txt"]);
+        p2p.tracker_urls = vec!["ftp://example.com/trackers.txt".into()];
+        assert!(p2p.validate().unwrap_err().contains("只支持 http"));
+        p2p.tracker_urls = vec!["not a url".into()];
+        assert!(p2p.validate().unwrap_err().contains("无效"));
+        p2p.tracker_urls = (0..11)
+            .map(|i| format!("https://example.com/list{i}.txt"))
+            .collect();
+        assert!(p2p.validate().unwrap_err().contains("最多 10"));
+        p2p.tracker_urls.clear();
+        p2p.tracker_update_interval_hours = 169;
+        assert!(p2p.validate().unwrap_err().contains("0–168"));
+    }
+
 }

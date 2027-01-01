@@ -1,14 +1,19 @@
-use crate::model::LogLine;
+use crate::model::{EngineKind, EngineRequest, JobKind, LogLine};
 use crate::state::JobRecord;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// 落盘的任务快照。字段只增不改，保证老版本 job.json 仍可读。
+/// 落盘的任务快照。当前版本要求 kind/engine/request 字段齐全；
+/// 旧版本（仅流媒体）的 job.json 不再兼容，加载时会被跳过。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedJob {
     pub id: String,
+    pub kind: JobKind,
+    pub engine: EngineKind,
+    pub engine_id: Option<String>,
+    pub request: Option<EngineRequest>,
     pub url: String,
     pub save_name: String,
     pub save_dir: String,
@@ -51,6 +56,10 @@ impl From<&JobRecord> for PersistedJob {
     fn from(job: &JobRecord) -> Self {
         Self {
             id: job.id.clone(),
+            kind: job.kind,
+            engine: job.engine,
+            engine_id: job.engine_id.clone(),
+            request: job.request.clone(),
             url: job.url.clone(),
             save_name: job.save_name.clone(),
             save_dir: job.save_dir.display().to_string(),
@@ -90,6 +99,11 @@ pub fn write(jobs_dir: &Path, job: &PersistedJob) -> Result<()> {
     let tmp = dir.join("job.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(job)?)?;
     std::fs::rename(&tmp, dir.join("job.json"))?;
+    let path = dir.join("job.json");
+    let mut permissions = std::fs::metadata(&path)?.permissions();
+    use std::os::unix::fs::PermissionsExt;
+    permissions.set_mode(0o600);
+    std::fs::set_permissions(path, permissions)?;
     Ok(())
 }
 

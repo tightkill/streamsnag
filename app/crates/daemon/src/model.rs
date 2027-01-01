@@ -1,6 +1,51 @@
 use crate::settings::AdvancedOptions;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum JobKind {
+    #[default]
+    Stream,
+    Http,
+    Magnet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EngineKind {
+    Nm3u8dl,
+    Aria2,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EngineRequest {
+    Http {
+        /// 实际下载地址（若识别阶段解析过重定向，则为最终地址）
+        url: String,
+        headers: Vec<String>,
+        connections: u32,
+        proxy_url: Option<String>,
+        max_speed: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    Magnet {
+        uri: String,
+        info_hash: String,
+        proxy_url: Option<String>,
+        max_speed: Option<String>,
+    },
+    /// 本地 .torrent 导入：保存完整种子内容（base64），恢复时可直接 addTorrent。
+    Torrent {
+        torrent_b64: String,
+        info_hash: String,
+        name: String,
+        proxy_url: Option<String>,
+        max_speed: Option<String>,
+    },
+}
+
 /// 一条可下载的轨道，字段来自内核写出的 meta.json。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +155,8 @@ pub struct LogLine {
 #[serde(rename_all = "camelCase")]
 pub struct JobView {
     pub id: String,
+    pub kind: JobKind,
+    pub engine: EngineKind,
     pub url: String,
     pub save_name: String,
     pub save_dir: String,
@@ -122,8 +169,12 @@ pub struct JobView {
     pub bytes: u64,
     pub total_bytes: u64,
     pub speed: f64,
+    pub upload_speed: f64,
     pub eta: Option<u64>,
     pub percent: f64,
+    pub peers: Option<u32>,
+    pub seeders: Option<u32>,
+    pub status_detail: Option<String>,
     pub outputs: Vec<String>,
     /// 本次任务实际使用的代理，例如「跟随系统代理」「直连」「http://127.0.0.1:7890」
     pub proxy: String,
@@ -161,6 +212,8 @@ pub struct ProbeReq {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateJobReq {
+    #[serde(default)]
+    pub kind: JobKind,
     pub url: String,
     #[serde(default)]
     pub probe_id: Option<String>,
@@ -169,6 +222,18 @@ pub struct CreateJobReq {
     pub save_name: Option<String>,
     #[serde(default)]
     pub headers: Vec<String>,
+    /// 识别阶段解析出的最终下载地址（HTTP 重定向后的地址）
+    #[serde(default)]
+    pub final_url: Option<String>,
+    /// 目标文件已存在时是否覆盖（默认自动改名）
+    #[serde(default)]
+    pub overwrite: bool,
+    /// 本地 .torrent 文件内容（base64）；与 kind=magnet 搭配使用
+    #[serde(default)]
+    pub torrent_base64: Option<String>,
+    /// 本地 .torrent 原始文件名（仅用于展示/诊断）
+    #[serde(default)]
+    pub torrent_name: Option<String>,
     #[serde(default)]
     pub video: Vec<String>,
     #[serde(default)]

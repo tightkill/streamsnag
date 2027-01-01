@@ -18,8 +18,12 @@ pub struct Endpoint {
 /// 返回 (代理串, 说明)；代理串为 None 表示直连。
 pub fn proxy_url_for(url: &str, settings: &Settings) -> (Option<String>, String) {
     let resolved = proxy::resolve(url, settings);
+    proxy_url_for_choice(url, &resolved.choice)
+}
+
+pub fn proxy_url_for_choice(url: &str, choice: &Choice) -> (Option<String>, String) {
     let scheme = if url.starts_with("http://") { "http" } else { "https" };
-    match &resolved.choice {
+    match choice {
         Choice::Direct => (None, "直连".to_string()),
         Choice::Custom { url } => (Some(url.clone()), url.clone()),
         Choice::System => match system_proxy(scheme) {
@@ -40,6 +44,16 @@ pub fn agent_for_choice_timeout(
     choice: &Choice,
     timeout: std::time::Duration,
 ) -> ureq::Agent {
+    agent_for_choice_redirects(url, choice, timeout, 5)
+}
+
+/// 按出口构造 agent，并允许指定自动重定向次数（识别阶段用 0，自己逐跳处理）。
+pub fn agent_for_choice_redirects(
+    url: &str,
+    choice: &Choice,
+    timeout: std::time::Duration,
+    redirects: u32,
+) -> ureq::Agent {
     let scheme = if url.starts_with("http://") { "http" } else { "https" };
     let proxy_url = match choice {
         Choice::Direct => None,
@@ -49,7 +63,7 @@ pub fn agent_for_choice_timeout(
     let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(8))
         .timeout(timeout)
-        .redirects(5)
+        .redirects(redirects)
         .user_agent(concat!("nm3u8dl-daemon/", env!("CARGO_PKG_VERSION")));
     if let Some(p) = proxy_url {
         if let Ok(proxy) = ureq::Proxy::new(&p) {

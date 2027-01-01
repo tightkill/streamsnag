@@ -5,10 +5,12 @@ use axum::routing::{get, post};
 use axum::{middleware, Router};
 use rust_embed::Embed;
 
+pub mod engines;
 pub mod events;
 pub mod ffmpeg;
 pub mod fsbrowse;
 pub mod health;
+pub mod inspect;
 pub mod jobplay;
 pub mod jobs;
 pub mod kernels;
@@ -17,6 +19,7 @@ pub mod play;
 pub mod probe;
 pub mod settings;
 pub mod system;
+pub mod trackers;
 
 /// 前端构建产物在编译期嵌入二进制，分发时只有一个可执行文件。
 #[derive(Embed)]
@@ -82,6 +85,11 @@ async fn static_file(uri: Uri) -> Response {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health::health))
+        .route("/inspect", post(inspect::inspect))
+        .route("/torrents/inspect", post(inspect::inspect_torrent))
+        .route("/engines", get(engines::status))
+        .route("/engines/aria2/brew", post(engines::install_aria2_brew))
+        .route("/engines/aria2/import", post(engines::import_aria2))
         .route("/probe", post(probe::probe))
         .route("/probes/{id}/segments", get(probe::probe_segments))
         .route("/play", post(play::create))
@@ -105,6 +113,8 @@ pub fn router(state: AppState) -> Router {
         .route("/kernels/install", post(kernels::install))
         .route("/kernels/activate", post(kernels::activate))
         .route("/events", get(events::ws))
+        .route("/trackers", get(trackers::status))
+        .route("/trackers/refresh", post(trackers::refresh))
         .route("/settings", get(settings::get).put(settings::put))
         .route("/onboarding", get(onboarding::status).post(onboarding::action))
         .route(

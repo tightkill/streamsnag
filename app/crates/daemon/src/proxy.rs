@@ -169,6 +169,7 @@ mod tests {
             onboarding: Default::default(),
             updater: Default::default(),
             advanced: Default::default(),
+            p2p: Default::default(),
             rules: rules
                 .into_iter()
                 .map(|(p, x)| ProxyRule {

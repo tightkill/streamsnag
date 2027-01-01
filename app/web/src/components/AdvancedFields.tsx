@@ -364,7 +364,7 @@ export function AdvancedFields({ value, onChange }: Props) {
               value={value.keys.join('\n')}
               onChange={(e) => onChange({ keys: e.target.value.split('\n') })}
             />
-            <div className="hint">--key，可多行填写；十六进制或 Base64</div>
+            <div className="hint">--key，可多行填写；十六进制或 base64</div>
           </label>
           <label className="adv-field">
             <span>密钥文件</span>

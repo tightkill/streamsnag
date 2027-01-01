@@ -7,12 +7,16 @@ import type {
   Settings,
   SystemInfo,
   Health,
+  EngineStatusResponse,
+  InspectResponse,
+  JobKind,
   JobView,
   KernelList,
   OnboardingStatus,
   ProbeResponse,
   ReleaseInfo,
   SaveDirStatus,
+  TrackerStatusResponse,
 } from './types'
 
 export class ApiError extends Error {
@@ -38,11 +42,19 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface CreateJobInput {
+  kind: JobKind
   url: string
-  probeId: string
+  probeId?: string
   saveDir: string
   saveName?: string
   headers?: string[]
+  /** 识别阶段解析出的最终下载地址（HTTP 重定向后） */
+  finalUrl?: string
+  /** 目标文件已存在时覆盖（默认自动改名） */
+  overwrite?: boolean
+  /** 本地 .torrent 内容（base64）；kind=magnet 时优先于 url */
+  torrentBase64?: string
+  torrentName?: string
   video?: string[]
   audio?: string[]
   subtitle?: string[]
@@ -56,8 +68,53 @@ export interface CreateJobInput {
   advanced?: AdvancedOptions
 }
 
+/** 浏览器/WebView 文件转 base64（用于 .torrent 与 aria2c 导入） */
+export function fileToBase64(file: File): Promise<string> {
+  return file.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer)
+    const chunk = 0x8000
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += chunk) {
+      const part = bytes.subarray(i, i + chunk)
+      let s = ''
+      for (let j = 0; j < part.length; j++) s += String.fromCharCode(part[j])
+      binary += s
+    }
+    return btoa(binary)
+  })
+}
+
 export const api = {
   health: () => req<Health>('/api/health'),
+
+  engines: () => req<EngineStatusResponse>('/api/engines'),
+
+  installAria2Brew: () =>
+    req<{
+      ok: boolean
+      alreadyInstalled?: boolean
+      path?: string
+      version?: string | null
+      logTail?: string
+    }>('/api/engines/aria2/brew', { method: 'POST' }),
+
+  importAria2: (fileName: string, contentBase64: string) =>
+    req<{ ok: boolean; path: string; version?: string | null }>('/api/engines/aria2/import', {
+      method: 'POST',
+      body: JSON.stringify({ fileName, contentBase64 }),
+    }),
+
+  inspect: (url: string, headers: string[], proxy?: string) =>
+    req<InspectResponse>('/api/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ url, headers, proxy }),
+    }),
+
+  inspectTorrent: (fileName: string, contentBase64: string) =>
+    req<InspectResponse>('/api/torrents/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ fileName, contentBase64 }),
+    }),
 
   probe: (
     url: string,
@@ -121,6 +178,11 @@ export const api = {
     req<FsListing>(`/api/fs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
 
   settings: () => req<{ settings: Settings }>('/api/settings'),
+  trackersStatus: () => req<TrackerStatusResponse>('/api/trackers'),
+  refreshTrackers: () =>
+    req<{ ok: boolean; status: TrackerStatusResponse }>('/api/trackers/refresh', {
+      method: 'POST',
+    }),
   onboarding: () => req<OnboardingStatus>('/api/onboarding'),
   setOnboarding: (action: 'complete' | 'skip' | 'reset') =>
     req<{ ok: boolean; dismissed: boolean }>('/api/onboarding', {

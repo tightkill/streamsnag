@@ -44,6 +44,20 @@ pub async fn put(
         .validate()
         .map_err(|e| ApiError::BadRequest(format!("高级参数：{e}")))?;
 
+    let old_tracker_urls = st
+        .settings
+        .lock()
+        .map(|s| s.p2p.normalized_tracker_urls())
+        .unwrap_or_default();
+    input.p2p.upload_limit = input.p2p.upload_limit.trim().to_string();
+    input.p2p.download_limit = input.p2p.download_limit.trim().to_string();
+    input.p2p.trackers = input.p2p.normalized_trackers();
+    input.p2p.tracker_urls = input.p2p.normalized_tracker_urls();
+    input
+        .p2p
+        .validate()
+        .map_err(|e| ApiError::BadRequest(format!("P2P 设置：{e}")))?;
+
     // 最近下载目录由 daemon 在创建任务时维护；前端整包保存设置时沿用当前值，
     // 避免旧表单把刚落盘的历史覆盖掉。
     if let Ok(cur) = st.settings.lock() {
@@ -59,6 +73,19 @@ pub async fn put(
     settings::save(&st.cfg.data_dir, &input)?;
     if let Ok(mut s) = st.settings.lock() {
         *s = input.clone();
+    }
+    // 把 P2P 限速/做种等全局选项热更新到运行中的 aria2 引擎
+    st.aria2.apply_settings(&input).await;
+    // 动态 Tracker 列表：订阅地址变化或已到刷新周期时后台更新，不阻塞保存
+    let urls_changed = input.p2p.normalized_tracker_urls() != old_tracker_urls;
+    if input.p2p.tracker_urls.is_empty() {
+        if !old_tracker_urls.is_empty() {
+            st.trackers.clear();
+        }
+    } else if urls_changed || st.trackers.needs_refresh(&input.p2p) {
+        let st_bg = st.clone();
+        let snapshot = input.clone();
+        spawn_tracker_refresh(st_bg, snapshot, urls_changed);
     }
     // 并发上限可能被调大，立刻把排队任务提起来
     crate::scheduler::pump(&st);
@@ -84,4 +111,12 @@ pub async fn resolve(
         "label": resolved.choice.label(),
         "matchedRule": resolved.matched_rule,
     })))
+}
+
+fn spawn_tracker_refresh(st: AppState, settings: Settings, force: bool) {
+    tokio::spawn(async move {
+        if let Err(error) = st.trackers.refresh(&settings, force).await {
+            tracing::warn!("后台刷新 Tracker 列表失败：{error:#}");
+        }
+    });
 }

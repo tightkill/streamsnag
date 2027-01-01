@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
-import { api } from '../api'
-import type { FfmpegSource, Health, OnboardingStatus, Settings } from '../types'
+import { useEffect, useRef, useState } from 'react'
+import { api, fileToBase64 } from '../api'
+import type { EngineStatusResponse, FfmpegSource, Health, OnboardingStatus, Settings } from '../types'
 import { DirPicker } from '../components/DirPicker'
 import { Modal } from '../components/Modal'
 
@@ -57,18 +57,27 @@ export function OnboardingView({
   toast,
 }: Props) {
   const [step, setStep] = useState(0)
-  const [busy, setBusy] = useState<'kernel' | 'ffmpeg' | null>(null)
+  const [busy, setBusy] = useState<'kernel' | 'ffmpeg' | 'aria2' | null>(null)
   const [error, setError] = useState('')
   const [sources, setSources] = useState<FfmpegSource[]>([])
   const [customUrl, setCustomUrl] = useState(settings.ffmpeg.customUrl || '')
   const [dirOpen, setDirOpen] = useState(false)
+  const [engineInfo, setEngineInfo] = useState<EngineStatusResponse | null>(null)
+  const [aria2Action, setAria2Action] = useState<'' | 'brew' | 'import'>('')
+  const aria2InputRef = useRef<HTMLInputElement>(null)
+
+  const reloadEngines = () => {
+    api.engines().then(setEngineInfo).catch(() => {})
+  }
 
   useEffect(() => {
     api.ffmpegSources().then((r) => setSources(r.sources)).catch(() => {})
+    void reloadEngines()
   }, [])
 
   const refresh = () => {
     onChanged()
+    void reloadEngines()
   }
 
   const finish = async (action: 'complete' | 'skip') => {
@@ -105,6 +114,43 @@ export function OnboardingView({
       setError((e as Error).message)
     } finally {
       setBusy(null)
+    }
+  }
+
+  const installAria2Brew = async () => {
+    setBusy('aria2')
+    setAria2Action('brew')
+    setError('')
+    try {
+      const r = await api.installAria2Brew()
+      toast(r.alreadyInstalled ? 'aria2 已就绪' : `aria2 ${r.version || ''} 已通过 Homebrew 安装`)
+      refresh()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(null)
+      setAria2Action('')
+    }
+  }
+
+  const importAria2 = async (file: File) => {
+    if (file.size > 96 * 1024 * 1024) {
+      setError('文件过大（上限 96MB）')
+      return
+    }
+    setBusy('aria2')
+    setAria2Action('import')
+    setError('')
+    try {
+      const base64 = await fileToBase64(file)
+      const r = await api.importAria2(file.name, base64)
+      toast(`已导入 aria2c ${r.version || ''}`)
+      refresh()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(null)
+      setAria2Action('')
     }
   }
 
@@ -156,13 +202,14 @@ export function OnboardingView({
     }
   }
 
-  const { kernel, ffmpeg, saveDir } = status.steps
+  const { kernel, ffmpeg, aria2, saveDir } = status.steps
   const progress =
     transfer && busy === transfer.scope && transfer.stage !== 'done' ? transfer : null
 
   return (
     <Modal
       title="首次使用引导"
+      className="onboard-modal"
       onClose={() => !busy && void finish('skip')}
       footer={
         <>
@@ -206,11 +253,12 @@ export function OnboardingView({
         <div className="onboard-page">
           <h2>欢迎使用拾流（StreamSnag）</h2>
           <p>
-            这是一个基于 N_m3u8DL-RE 的本地下载器。第一次使用前，我们会帮你确认三项东西：
-            下载内核、ffmpeg 和默认保存目录。整个过程只需要一两分钟。
+            这是一个本地下载器：流媒体用 N_m3u8DL-RE，普通 HTTP / 磁力 BT / .torrent
+            用 aria2。第一次使用前，我们会帮你检查各引擎、ffmpeg 和默认保存目录。
           </p>
           <ul className="onboard-list">
-            <li>内核负责解析和下载，ffmpeg 负责把音视频合并成 mp4</li>
+            <li>N_m3u8DL-RE 负责流媒体解析和下载，ffmpeg 负责把音视频合并成 mp4</li>
+            <li>普通 HTTP 与磁力/BT 由 aria2c 完成</li>
             <li>缺什么就装什么，下载过程都有进度显示，失败可以重试</li>
             <li>不想配置也可以跳过，之后在「设置」顶部随时重新运行引导</li>
           </ul>
@@ -242,6 +290,50 @@ export function OnboardingView({
           </div>
 
           <div className="onboard-row">
+            <span className={`onboard-mark ${aria2.ready ? 'ok' : 'warn'}`}>
+              {aria2.ready ? '✓' : '!'}
+            </span>
+            <div className="onboard-info">
+              <strong>aria2c（普通 HTTP / 磁力 BT / .torrent）</strong>
+              <div className="faint small">
+                {aria2.ready
+                  ? `已就绪 · ${aria2.version || '版本未知'}${aria2.running ? ' · 运行中' : ''}`
+                  : '未找到：可用 Homebrew 一键安装，或导入本机 aria2c 二进制；不影响 m3u8 / MPD 下载'}
+              </div>
+              {!aria2.ready && (
+                <div className="row wrap" style={{ marginTop: 8, gap: 8 }}>
+                  {(engineInfo?.brew.available ?? true) && (
+                    <button
+                      className="btn primary small"
+                      disabled={!!busy}
+                      onClick={() => void installAria2Brew()}
+                    >
+                      {busy === 'aria2' && aria2Action === 'brew' ? '安装中…' : '用 Homebrew 安装'}
+                    </button>
+                  )}
+                  <button
+                    className="btn small"
+                    disabled={!!busy}
+                    onClick={() => aria2InputRef.current?.click()}
+                  >
+                    {busy === 'aria2' && aria2Action === 'import' ? '导入中…' : '导入 aria2c 二进制'}
+                  </button>
+                  <input
+                    ref={aria2InputRef}
+                    type="file"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      e.target.value = ''
+                      if (file) void importAria2(file)
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="onboard-row">
             <span className={`onboard-mark ${ffmpeg.native ? 'ok' : 'warn'}`}>
               {ffmpeg.native ? '✓' : '!'}
             </span>
@@ -264,7 +356,7 @@ export function OnboardingView({
             </button>
           </div>
 
-          <div className="field" style={{ marginTop: 12 }}>
+          <div className="form-field" style={{ marginTop: 16 }}>
             <label>ffmpeg 下载源</label>
             <select
               value={settings.ffmpeg.source}
@@ -343,8 +435,9 @@ export function OnboardingView({
         <div className="onboard-page">
           <h2>准备就绪</h2>
           <ul className="onboard-list">
-            <li>内核：{kernel.ready ? kernel.version || '已就绪' : '未安装（可继续下载后再装）'}</li>
+            <li>流媒体内核：{kernel.ready ? kernel.version || '已就绪' : '未安装（可继续下载后再装）'}</li>
             <li>ffmpeg：{ffmpeg.path ? ffmpeg.arch || '已就绪' : '未安装（合并会失败）'}</li>
+            <li>aria2（HTTP/BT）：{aria2.ready ? aria2.version || '已就绪' : '未找到（不影响流媒体下载）'}</li>
             <li>保存目录：{saveDir.path}</li>
           </ul>
           <p className="muted small">点「开始使用」后引导不会再自动出现；可在设置顶部重新运行。</p>

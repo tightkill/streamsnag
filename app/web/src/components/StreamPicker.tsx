@@ -115,12 +115,42 @@ function SegmentList({ probeId, stream }: { probeId: string; stream: StreamDto }
     }
   }, [probeId, stream.id])
 
-  if (error) return <div className="segment-panel"><p className="error small">{error}</p></div>
-  if (!segments) return <div className="segment-panel"><p className="muted small">正在读取分片…</p></div>
+  if (error) {
+    return (
+      <div className="segment-panel">
+        <p className="notice err small">{error}</p>
+      </div>
+    )
+  }
+  if (!segments) {
+    return (
+      <div className="segment-panel">
+        <div className="segment-grid" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <div className="skeleton-row" key={i}>
+              <span className="skeleton w-40" />
+              <span className="skeleton w-56" />
+              <span className="skeleton w-full" />
+              <span className="skeleton w-72" />
+            </div>
+          ))}
+        </div>
+        <p className="faint small" style={{ marginTop: 8 }}>
+          正在读取分片…
+        </p>
+      </div>
+    )
+  }
   if (segments.length === 0) {
     return (
       <div className="segment-panel">
-        <p className="muted small">这条轨道没有可展示的分片明细（可能是 DASH 或直播源）。</p>
+        <div className="segment-empty">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="3" />
+            <path d="M2.5 8h15M8 8v8.5" />
+          </svg>
+          <span>这条轨道没有可展示的分片明细（可能是 DASH 或直播源）</span>
+        </div>
       </div>
     )
   }
@@ -197,13 +227,26 @@ export function StreamPicker({ probeId, streams, selection, onChange }: Props) {
 
   return (
     <div className="streams">
-      {totalSegments > 0 && (
+      {streams.length > 0 && (
         <div className="streams-overview">
-          已解析 {streams.length} 条轨道
-          <span className="dot-sep" />
-          {streams.filter((s) => (s.segmentsCount || 0) > 0).length} 条带分片信息
-          <span className="dot-sep" />
-          共 {totalSegments} 个分片
+          <span className="overview-stat">
+            <b>{streams.length}</b>
+            <span>条轨道</span>
+          </span>
+          {totalSegments > 0 && (
+            <>
+              <span className="overview-sep" />
+              <span className="overview-stat">
+                <b>{streams.filter((s) => (s.segmentsCount || 0) > 0).length}</b>
+                <span>条带分片信息</span>
+              </span>
+              <span className="overview-sep" />
+              <span className="overview-stat">
+                <b>{totalSegments}</b>
+                <span>个分片</span>
+              </span>
+            </>
+          )}
         </div>
       )}
       {GROUPS.map(({ type, label: groupLabel, hint, icon }) => {

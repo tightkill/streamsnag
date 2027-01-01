@@ -261,7 +261,7 @@ export function TasksView({
             <path d="M32 55h32" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" opacity="0.4" />
           </svg>
           <strong>暂无下载任务</strong>
-          粘贴一个 m3u8 / mpd 链接，或把播放列表文件拖进窗口
+          粘贴 m3u8 / MPD / HTTP / 磁力链接，或把播放列表、.torrent 文件拖进窗口
           <div style={{ marginTop: 18 }}>
             <button className="btn primary" onClick={onNew}>
               新建任务

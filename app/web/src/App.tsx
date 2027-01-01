@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
-import { api } from './api'
+import { api, fileToBase64 } from './api'
 import { useEvents } from './useEvents'
 import type {
   Health,
@@ -26,10 +26,15 @@ type View = 'tasks' | 'settings'
 interface NewTaskSeed {
   url?: string
   file?: { name: string; content: string }
+  torrent?: { name: string; base64: string }
 }
 
 /** 支持的本地播放列表扩展名 */
 const PLAYLIST_EXT = /\.(m3u8|m3u|mpd)$/i
+/** 本地种子文件扩展名 */
+const TORRENT_EXT = /\.torrent$/i
+
+
 
 export default function App() {
   const [view, setView] = useState<View>('tasks')
@@ -216,6 +221,7 @@ export default function App() {
 
   useEffect(() => {
     if (view === 'settings') loadSystem()
+    document.querySelector('.main')?.scrollTo({ top: 0 })
   }, [view, loadSystem])
 
   // 打开新建任务时取一次最新设置：上次下载目录可能在刚结束的任务里更新过
@@ -247,23 +253,35 @@ export default function App() {
     }
   }, [])
 
-  // 拖拽本地播放列表文件（.m3u8/.m3u/.mpd）进窗口：读出内容交给解析。
+  // 拖拽本地文件进窗口：播放列表（.m3u8/.m3u/.mpd）走解析；.torrent 走种子导入。
   // Tauri 壳已 disable Tauri 层的拖拽接管，HTML5 drop 事件能到达这里；
-  // WKWebView 的 File 对象拿不到绝对路径，所以走内容（localContent）链路。
+  // WKWebView 的 File 对象拿不到绝对路径，所以走内容（localContent / base64）链路。
   const onDropFile = useCallback(
     async (e: DragEvent) => {
       e.preventDefault()
       const files = Array.from(e.dataTransfer.files || [])
       if (!files.length) return
+      const torrent = files.find((f) => TORRENT_EXT.test(f.name))
       const playlist = files.find((f) => PLAYLIST_EXT.test(f.name))
-      if (!playlist) {
-        notify('只支持拖入 .m3u8 / .mpd 播放列表文件')
+      if (!torrent && !playlist) {
+        notify('只支持拖入 .m3u8 / .mpd 播放列表或 .torrent 种子文件')
         return
       }
       try {
-        const content = await playlist.text()
+        if (torrent) {
+          if (torrent.size > 32 * 1024 * 1024) {
+            notify('种子文件过大（上限 32MB）')
+            return
+          }
+          const base64 = await fileToBase64(torrent)
+          setView('tasks')
+          setNewSeed({ torrent: { name: torrent.name, base64 } })
+          setNewOpen(true)
+          return
+        }
+        const content = await playlist!.text()
         setView('tasks')
-        setNewSeed({ file: { name: playlist.name, content } })
+        setNewSeed({ file: { name: playlist!.name, content } })
         setNewOpen(true)
       } catch {
         notify('读取文件失败')
@@ -284,6 +302,10 @@ export default function App() {
                   bytes: e.bytes,
                   totalBytes: e.totalBytes,
                   speed: e.speed,
+                  uploadSpeed: e.uploadSpeed ?? j.uploadSpeed,
+                  peers: e.peers ?? j.peers,
+                  seeders: e.seeders ?? j.seeders,
+                  statusDetail: e.statusDetail ?? j.statusDetail,
                   eta: e.eta,
                   percent: e.percent,
                 }
@@ -471,6 +493,7 @@ export default function App() {
       />
 
       <main className="main">
+        <div className="view-stage" key={view}>
         {view === 'tasks' && (
           <TasksView
             jobs={jobs}
@@ -515,6 +538,7 @@ export default function App() {
           ) : (
             <div className="empty">读取设置中…</div>
           ))}
+        </div>
       </main>
 
       {onboardingOpen && settings && onboarding && (
@@ -533,6 +557,8 @@ export default function App() {
       {newOpen && (
         <Modal
           title="新建任务"
+          subtitle="粘贴链接、导入种子或播放列表，自动识别流媒体 / HTTP / 磁力 BT"
+          className="newtask-modal"
           onClose={() => {
             setNewOpen(false)
             setNewSeed(null)
@@ -544,6 +570,7 @@ export default function App() {
             toast={notify}
             initialUrl={newSeed?.url}
             localFile={newSeed?.file}
+            localTorrent={newSeed?.torrent}
             onCreated={() => {
               setNewOpen(false)
               setNewSeed(null)
@@ -603,7 +630,11 @@ export default function App() {
         </Modal>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div className="toast" key={toast} role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
     </div>
   )
 }

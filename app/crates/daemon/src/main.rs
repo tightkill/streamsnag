@@ -1,11 +1,14 @@
 mod api;
 mod app_mode;
+mod aria2;
+mod aria2_runner;
 mod auth;
 mod config;
 mod decrypt;
 mod error;
 mod hls;
 mod kernel;
+mod magnet;
 mod model;
 mod net;
 mod proxy;
@@ -13,6 +16,9 @@ mod scheduler;
 mod settings;
 mod state;
 mod store;
+mod text;
+mod torrent;
+mod trackers;
 mod transfer;
 mod sysinfo;
 
@@ -115,10 +121,45 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // 动态 Tracker 列表：启动后按需刷新，之后每 15 分钟检查一次是否到期。
+    {
+        let st_bg = st.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            loop {
+                let settings = st_bg
+                    .settings
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                if st_bg.trackers.needs_refresh(&settings.p2p) {
+                    if let Err(e) = st_bg.trackers.refresh(&settings, false).await {
+                        tracing::warn!("自动刷新 Tracker 列表失败: {e:#}");
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+            }
+        });
+    }
+
     if args.open {
         let _ = std::process::Command::new("open").arg(&url).spawn();
     }
 
-    axum::serve(listener, app).await?;
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+    let _ = st.aria2.save_session().await;
+    st.aria2.shutdown().await;
+    result?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("注册 SIGTERM 处理器");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
 }

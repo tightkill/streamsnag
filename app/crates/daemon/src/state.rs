@@ -1,5 +1,5 @@
 use crate::config::{resolve_kernel, AppConfig};
-use crate::model::{JobView, LogLine, PlayTrack, SegmentDto, StreamDto};
+use crate::model::{EngineKind, EngineRequest, JobKind, JobView, LogLine, PlayTrack, SegmentDto, StreamDto};
 use crate::settings::Settings;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -66,6 +66,10 @@ pub struct JobPlaySession {
 
 pub struct JobRecord {
     pub id: String,
+    pub kind: JobKind,
+    pub engine: EngineKind,
+    pub engine_id: Option<String>,
+    pub request: Option<EngineRequest>,
     pub url: String,
     pub save_name: String,
     pub save_dir: PathBuf,
@@ -79,8 +83,12 @@ pub struct JobRecord {
     pub bytes: u64,
     pub total_bytes: u64,
     pub speed: f64,
+    pub upload_speed: f64,
     pub eta: Option<u64>,
     pub percent: f64,
+    pub peers: Option<u32>,
+    pub seeders: Option<u32>,
+    pub status_detail: Option<String>,
     pub outputs: Vec<String>,
     pub proxy: String,
     pub threads: u32,
@@ -102,6 +110,8 @@ impl JobRecord {
     pub fn to_view(&self) -> JobView {
         JobView {
             id: self.id.clone(),
+            kind: self.kind,
+            engine: self.engine,
             url: self.url.clone(),
             save_name: self.save_name.clone(),
             save_dir: self.save_dir.display().to_string(),
@@ -114,14 +124,21 @@ impl JobRecord {
             bytes: self.bytes,
             total_bytes: self.total_bytes,
             speed: self.speed,
+            upload_speed: self.upload_speed,
             eta: self.eta,
             percent: self.percent,
+            peers: self.peers,
+            seeders: self.seeders,
+            status_detail: self.status_detail.clone(),
             outputs: self.outputs.clone(),
             proxy: self.proxy.clone(),
             queue_position: None,
             threads: self.threads,
             can_resume: matches!(self.state.as_str(), "interrupted" | "failed" | "canceled")
-                && !self.argv.is_empty(),
+                && match self.kind {
+                    JobKind::Stream => !self.argv.is_empty(),
+                    JobKind::Http | JobKind::Magnet => self.request.is_some(),
+                },
             is_live: self.is_live,
             logs: self.logs.clone(),
         }
@@ -131,32 +148,14 @@ impl JobRecord {
 impl JobRecord {
     /// 从磁盘恢复。非终态统一视为 interrupted —— 进程已经没了，不能假装还在跑。
     pub fn from_persisted(p: crate::store::PersistedJob) -> Self {
-        // 历史记录迁移：老版本会把"退出码 0 但没有产物"记成 done，
-        // 这类记录必须改成 failed，否则用户永远点不了「继续」。
-        let (state_in, error_in) = if p.state == "done" && p.outputs.is_empty() {
-            (
-                "failed".to_string(),
-                p.error.clone().or_else(|| {
-                    Some("上次记录为已完成但没有产出文件（旧版本判定缺陷），可换混流格式继续".to_string())
-                }),
-            )
-        } else {
-            (p.state.clone(), p.error.clone())
-        };
-        let p = crate::store::PersistedJob { state: state_in, error: error_in, ..p };
         let terminal = matches!(p.state.as_str(), "done" | "failed" | "canceled");
-        // 进度不落盘（写太频繁），恢复时直接从临时目录重算，避免显示 0%。
-        let recovered = if terminal {
-            p.bytes
-        } else {
-            crate::kernel::progress::work_dir_bytes(std::path::Path::new(&p.work_dir)).max(p.bytes)
-        };
-        // 分母同理：未结束的任务总是重算，避免沿用上次被锁死的偏小估算值。
-        let work = std::path::Path::new(&p.work_dir);
-        let total = if terminal {
-            p.total_bytes
-        } else {
-            crate::kernel::meta::total_expected_bytes(work)
+        // 流媒体任务的进度不落盘，恢复时从临时目录重算；HTTP/BT 的引擎会自己记账，
+        // 直接沿用落盘的字节数，不去扫空的工作目录。
+        let (recovered, total, percent) = if p.kind == JobKind::Stream && !terminal {
+            let recovered = crate::kernel::progress::work_dir_bytes(std::path::Path::new(&p.work_dir))
+                .max(p.bytes);
+            let work = std::path::Path::new(&p.work_dir);
+            let total = crate::kernel::meta::total_expected_bytes(work)
                 .or_else(|| {
                     let seg_total = crate::kernel::meta::total_segments(work)?;
                     let seg_done = crate::kernel::progress::count_segments(work);
@@ -167,15 +166,22 @@ impl JobRecord {
                     let estimate = (seg_bytes as f64 / seg_done as f64 * seg_total as f64) as u64;
                     Some(estimate.max(recovered))
                 })
-                .unwrap_or(p.total_bytes)
-        };
-        let percent = if total > 0 {
-            ((recovered as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                .unwrap_or(p.total_bytes);
+            let percent = if total > 0 {
+                ((recovered as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+            } else {
+                p.percent
+            };
+            (recovered, total, percent)
         } else {
-            p.percent
+            (p.bytes, p.total_bytes, p.percent)
         };
         Self {
             id: p.id,
+            kind: p.kind,
+            engine: p.engine,
+            engine_id: p.engine_id,
+            request: p.request,
             url: p.url,
             save_name: p.save_name,
             save_dir: PathBuf::from(p.save_dir),
@@ -189,8 +195,12 @@ impl JobRecord {
             bytes: recovered,
             total_bytes: total,
             speed: 0.0,
+            upload_speed: 0.0,
             eta: None,
             percent,
+            peers: None,
+            seeders: None,
+            status_detail: None,
             outputs: p.outputs,
             proxy: p.proxy,
             threads: p.threads,
@@ -204,6 +214,18 @@ impl JobRecord {
             last_sample: None,
         }
     }
+}
+
+pub enum Execution {
+    Kernel {
+        program: PathBuf,
+        argv: Vec<String>,
+        save_dir: PathBuf,
+        work_dir: PathBuf,
+    },
+    Aria2 {
+        request: EngineRequest,
+    },
 }
 
 #[derive(Clone)]
@@ -220,6 +242,9 @@ pub struct AppState {
     /// 否则会把内核正在写的 meta.json / raw.m3u8 删掉。
     pub probing: Arc<Mutex<HashSet<String>>>,
     pub kernel: Arc<Mutex<KernelStatus>>,
+    pub aria2: Arc<crate::aria2::Aria2Manager>,
+    /// 动态 Tracker 列表缓存与刷新
+    pub trackers: Arc<crate::trackers::TrackerManager>,
     /// 代理设置：每次任务启动前读取，支持热更新
     pub settings: Arc<Mutex<Settings>>,
     /// 等待启动的任务 id（FIFO）
@@ -247,9 +272,10 @@ impl AppState {
         if !restored.is_empty() {
             tracing::info!("已恢复 {} 条历史任务", restored.len());
         }
+        let settings = Arc::new(Mutex::new(settings_loaded));
 
         Self {
-            cfg,
+            cfg: cfg.clone(),
             events,
             jobs: Arc::new(Mutex::new(restored)),
             probes: Arc::new(Mutex::new(HashMap::new())),
@@ -257,7 +283,9 @@ impl AppState {
             job_plays: Arc::new(Mutex::new(HashMap::new())),
             probing: Arc::new(Mutex::new(HashSet::new())),
             kernel: Arc::new(Mutex::new(KernelStatus { path, version })),
-            settings: Arc::new(Mutex::new(settings_loaded)),
+            aria2: Arc::new(crate::aria2::Aria2Manager::new(cfg.clone(), settings.clone())),
+            trackers: Arc::new(crate::trackers::TrackerManager::new(cfg.clone())),
+            settings,
             queue: Arc::new(Mutex::new(VecDeque::new())),
             active: Arc::new(AtomicUsize::new(0)),
             started: Instant::now(),
@@ -340,20 +368,26 @@ impl AppState {
         }
     }
 
-    /// 取出任务启动所需的全部信息（内核路径、argv、工作目录）。
-    pub fn take_run_spec(&self, id: &str) -> Option<(PathBuf, Vec<String>, PathBuf, PathBuf)> {
-        let program = self.kernel_bin()?;
+    /// 取出任务启动所需的执行描述。
+    pub fn take_execution(&self, id: &str) -> Option<Execution> {
         let jobs = self.jobs.lock().ok()?;
         let job = jobs.get(id)?;
-        if job.argv.is_empty() {
-            return None;
+        match job.kind {
+            JobKind::Stream => {
+                if job.argv.is_empty() {
+                    return None;
+                }
+                Some(Execution::Kernel {
+                    program: self.kernel_bin()?,
+                    argv: job.argv.clone(),
+                    save_dir: job.save_dir.clone(),
+                    work_dir: job.work_dir.clone(),
+                })
+            }
+            JobKind::Http | JobKind::Magnet => Some(Execution::Aria2 {
+                request: job.request.clone()?,
+            }),
         }
-        Some((
-            program,
-            job.argv.clone(),
-            job.save_dir.clone(),
-            job.work_dir.clone(),
-        ))
     }
 
     pub fn kernel_bin(&self) -> Option<PathBuf> {
@@ -389,11 +423,12 @@ impl AppState {
         if text.trim().is_empty() {
             return;
         }
+        let text = crate::text::redact_secrets(text);
         self.update_job(id, |job| {
             job.logs.push(LogLine {
                 at: now_ms(),
                 level: level.to_string(),
-                text: text.to_string(),
+                text: text.clone(),
             });
             let overflow = job.logs.len().saturating_sub(800);
             if overflow > 0 {

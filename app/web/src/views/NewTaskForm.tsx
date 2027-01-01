@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../api'
-import type { AdvancedOptions, PlayTrack, ProbeResponse, Settings } from '../types'
+import { api, fileToBase64 } from '../api'
+import type { AdvancedOptions, InspectResponse, PlayTrack, ProbeResponse, Settings } from '../types'
 import { DirPicker } from '../components/DirPicker'
 import { StreamPicker, defaultSelection, type Selection } from '../components/StreamPicker'
 import { StreamPlayerModal } from '../components/StreamPlayerModal'
@@ -19,26 +19,50 @@ interface Props {
   initialUrl?: string
   /** 拖入的本地播放列表（内容已在 App.tsx 读出） */
   localFile?: { name: string; content: string }
+  /** 拖入/选择的本地 .torrent 种子（base64） */
+  localTorrent?: { name: string; base64: string }
 }
+
+
 
 const EMPTY: Selection = { video: [], audio: [], subtitle: [] }
 
-/** 剪贴板内容像不像一条可下载的流：http(s) 且 .m3u8/.mpd 结尾（可带查询串）或含 m3u8 关键词 */
-function looksLikeStreamUrl(s: string): boolean {
-  return /^https?:\/\/\S+$/i.test(s) && (/\.m3u8([?#]|$)/i.test(s) || /\.mpd([?#]|$)/i.test(s) || /m3u8/i.test(s))
+function looksLikeDownloadUrl(s: string): boolean {
+  return /^https?:\/\/\S+$/i.test(s) || /^magnet:\?\S+$/i.test(s)
 }
 
 /** 多数 CDN 会拒绝非浏览器 UA，403 时点一下就能过 */
+function humanSize(n: number): string {
+  if (!n || n < 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = n
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${i === 0 ? v.toFixed(0) : v.toFixed(2)} ${units[i]}`
+}
+
 const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15'
 
-export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initialUrl, localFile }: Props) {
+export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initialUrl, localFile, localTorrent }: Props) {
   const [url, setUrl] = useState(initialUrl ?? '')
   const [headersText, setHeadersText] = useState('')
   const [advanced, setAdvanced] = useState(false)
   const [useBrowserUA, setUseBrowserUA] = useState(false)
   const [probing, setProbing] = useState(false)
   const [probe, setProbe] = useState<ProbeResponse | null>(null)
+  const [inspected, setInspected] = useState<InspectResponse | null>(null)
+  const [torrentFile, setTorrentFile] = useState<{ name: string; base64: string } | null>(
+    localTorrent ?? null,
+  )
+  const torrentInputRef = useRef<HTMLInputElement>(null)
+  const [confirmedHtml, setConfirmedHtml] = useState(false)
+  const [overwrite, setOverwrite] = useState(false)
+  const [connections, setConnections] = useState(settings?.jobs.threads ?? 8)
+  const [directMaxSpeed, setDirectMaxSpeed] = useState('')
   const [selection, setSelection] = useState<Selection>(EMPTY)
   const [fileName, setFileName] = useState('')
   const [saveDir, setSaveDir] = useState('')
@@ -68,6 +92,9 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
   useEffect(() => {
     if (!advTouched) setAdvOpts(withAdvancedDefaults(settings?.advanced))
   }, [settings, advTouched])
+  useEffect(() => {
+    if (settings) setConnections(settings.jobs.threads)
+  }, [settings])
 
   const patchAdvanced = (p: Partial<AdvancedOptions>) => {
     setAdvTouched(true)
@@ -151,6 +178,13 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 拖入的本地种子：挂载即解析
+  useEffect(() => {
+    if (!localTorrent) return
+    void doInspectTorrent(localTorrent.base64, localTorrent.name)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // 剪贴板预填（只预填，不自动建任务）：WKWebView 可能拒绝 readText（无权限/无手势），
   // 失败时静默，用户可用下面的「从剪贴板粘贴」按钮（点击是合法手势）兜底。
   useEffect(() => {
@@ -159,7 +193,7 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
       .readText()
       .then((text) => {
         const t = (text || '').trim()
-        if (t && looksLikeStreamUrl(t)) {
+        if (t && looksLikeDownloadUrl(t)) {
           setUrl((cur) => (cur.trim() ? cur : t))
           toast('已从剪贴板预填链接')
         }
@@ -179,6 +213,8 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
     setUseBrowserUA(false)
     setAdvanced(parsed.headers.length > 0)
     setProbe(null)
+    setInspected(null)
+    setTorrentFile(null)
     setError('')
     toast(`已导入 cURL：链接 + ${parsed.headers.length} 条请求头`)
     return true
@@ -187,10 +223,10 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
   const pasteFromClipboard = async () => {
     try {
       const t = ((await navigator.clipboard.readText()) || '').trim()
-      if (t && looksLikeStreamUrl(t)) {
+      if (t && looksLikeDownloadUrl(t)) {
         setUrl(t)
       } else {
-        toast('剪贴板里没有 m3u8 / mpd 链接')
+        toast('剪贴板里没有支持的下载链接')
       }
     } catch {
       toast('无法读取剪贴板，请用 ⌘V 手动粘贴')
@@ -210,6 +246,44 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
     }
   }
 
+  const doInspectTorrent = async (base64: string, name?: string) => {
+    setProbing(true)
+    setError('')
+    setProbe(null)
+    setInspected(null)
+    setConfirmedHtml(false)
+    setOverwrite(false)
+    try {
+      const res = await api.inspectTorrent(name || 'file.torrent', base64)
+      setTorrentFile({ name: name || res.url || '种子文件', base64 })
+      setInspected(res)
+      setSelection(EMPTY)
+      setFileName(res.saveName)
+      setAdvanced(false)
+      setProxyMode('rule')
+      setUrl('')
+    } catch (e) {
+      setError((e as Error).message)
+      setTorrentFile(null)
+      setInspected(null)
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  const pickTorrentFile = async (file: File) => {
+    if (file.size > 32 * 1024 * 1024) {
+      setError('种子文件过大（上限 32MB）')
+      return
+    }
+    try {
+      const base64 = await fileToBase64(file)
+      await doInspectTorrent(base64, file.name)
+    } catch {
+      setError('读取种子文件失败')
+    }
+  }
+
   const doProbe = async (overrideHeaders?: string[], local?: { name: string; content: string }) => {
     const target = url.trim()
     if (!local && !target) return
@@ -223,7 +297,20 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
     }
     setProbing(true)
     setError('')
+    setProbe(null)
+    setInspected(null)
+    setConfirmedHtml(false)
+    setOverwrite(false)
     try {
+      const inspection = local ? null : await api.inspect(target, overrideHeaders ?? headers, effectiveProxy)
+      if (inspection && inspection.kind !== 'stream') {
+        setInspected(inspection)
+        setSelection(EMPTY)
+        setFileName(inspection.saveName)
+        setAdvanced(false)
+        setProxyMode(effectiveProxy)
+        return
+      }
       const res = await api.probe(
         local ? '' : target,
         overrideHeaders ?? headers,
@@ -231,18 +318,17 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
         effectiveProxy,
         local,
       )
+      setInspected(inspection)
       setProbe(res)
       setSelection(defaultSelection(res.streams))
       setFileName('')
-      // 解析成功后收起请求头编辑区，把空间让给轨道列表；请求头仍保留在状态里
       setAdvanced(false)
-      // 下载默认沿用本次解析的出口，避免「直连解析、代理下载」又 403；
-      // 本地文件没有网络出口一说，直接强制直连。
       setProxyMode(local ? 'direct' : res.proxyOverride || 'rule')
       setMuxFormat(settings?.merge.muxFormat || 'mp4')
     } catch (e) {
       setError((e as Error).message)
       setProbe(null)
+      setInspected(null)
     } finally {
       setProbing(false)
     }
@@ -277,26 +363,62 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
     }
   }
 
+  const direct = inspected && inspected.kind !== 'stream' ? inspected : null
+  const torrentActive = inspected?.kind === 'torrent' && !!torrentFile
+  const resetTorrent = () => {
+    setTorrentFile(null)
+    setInspected(null)
+    setError('')
+  }
+
   const buildJobReq = () => {
-    if (!probe) return null
-    const ext = muxFormat === 'mkv' ? 'mkv' : muxFormat === 'mp4' ? 'mp4' : 'ts'
-    const typed = fileName.trim()
-    const name = typed
-      ? /\.[a-z0-9]{2,5}$/i.test(typed)
-        ? typed
-        : `${typed}.${ext}`
-      : probe.saveName
+    if (probe) {
+      const ext = muxFormat === 'mkv' ? 'mkv' : muxFormat === 'mp4' ? 'mp4' : 'ts'
+      const typed = fileName.trim()
+      const name = typed
+        ? /\.[a-z0-9]{2,5}$/i.test(typed)
+          ? typed
+          : `${typed}.${ext}`
+        : probe.saveName
+      return {
+        kind: 'stream' as const,
+        url: probe.url,
+        probeId: probe.probeId,
+        saveDir,
+        saveName: name,
+        headers,
+        video: selection.video,
+        audio: selection.audio,
+        subtitle: selection.subtitle,
+        proxy: proxyMode,
+        advanced: advOpts,
+      }
+    }
+    if (!direct) return null
+    if (direct.kind === 'torrent') {
+      return {
+        kind: 'magnet' as const,
+        url: '',
+        torrentBase64: torrentFile?.base64 ?? '',
+        torrentName: torrentFile?.name,
+        saveDir,
+        saveName: fileName.trim() || direct.saveName,
+        headers: [],
+        maxSpeed: directMaxSpeed.trim(),
+        proxy: proxyMode,
+      }
+    }
     return {
-      url: probe.url,
-      probeId: probe.probeId,
+      kind: direct.kind,
+      url: direct.url,
+      finalUrl: direct.kind === 'http' ? direct.finalUrl : undefined,
       saveDir,
-      saveName: name,
-      headers,
-      video: selection.video,
-      audio: selection.audio,
-      subtitle: selection.subtitle,
+      saveName: fileName.trim() || direct.saveName,
+      headers: direct.kind === 'http' ? headers : [],
+      threads: direct.kind === 'http' ? connections : undefined,
+      maxSpeed: directMaxSpeed.trim(),
+      overwrite: direct.kind === 'http' ? overwrite : undefined,
       proxy: proxyMode,
-      advanced: advOpts,
     }
   }
 
@@ -309,6 +431,10 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
       const res = await api.createJob(input)
       toast(`已加入队列：${res.saveName}`)
       setProbe(null)
+      setInspected(null)
+      setTorrentFile(null)
+      setConfirmedHtml(false)
+      setOverwrite(false)
       setUrl('')
       onCreated()
     } catch (e) {
@@ -350,77 +476,175 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
   const probeOverride = probe?.proxyOverride?.trim() || ''
   // 自定义地址不在固定选项里，补一条，避免下载时又变回全局代理
   const customProbeProxy =
-    probeOverride && !['rule', 'direct', 'system'].includes(probeOverride) ? probeOverride : ''
+    (probeOverride && !['rule', 'direct', 'system'].includes(probeOverride) ? probeOverride : '') ||
+    (direct && !['rule', 'direct', 'system'].includes(effectiveProxy) ? effectiveProxy : '')
   const hasAuth = manualHeaders.some((h) => /^(cookie|referer|authorization)\s*:/i.test(h))
   const isDenied = !!error && /\b(403|401)\b/.test(error)
 
   return (
     <>
-      <section className="card probe-card">
-        <div className="card-head">
-          <div>
-            <h2>解析链接</h2>
-            <p className="muted small">
-              粘贴 m3u8 / mpd 地址；需要浏览器 Cookie 时，粘贴 cURL 可自动带入请求头
-            </p>
+      <section className="composer-card">
+        <div className="composer-row">
+          <div className="composer-input-wrap">
+            <span className="composer-icon" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M6.8 9.2a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 1 0-4.2-4.2L7.6 4" strokeLinecap="round" />
+                <path d="M9.2 6.8a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 1 0 4.2 4.2l1-1" strokeLinecap="round" />
+              </svg>
+            </span>
+            {localFile ? (
+              <input className="composer-input" value={`本地播放列表：${localFile.name}`} disabled />
+            ) : torrentActive ? (
+              <input
+                className="composer-input"
+                value={`本地种子：${torrentFile?.name || '种子文件'}`}
+                disabled
+              />
+            ) : (
+              <>
+                <input
+                  className="composer-input"
+                  autoFocus
+                  placeholder="粘贴 m3u8 / MPD / HTTP / magnet 链接，或浏览器 cURL"
+                  value={url}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    if (/^\s*curl(\s|$)/i.test(v)) {
+                      applyCurl(v)
+                      return
+                    }
+                    setUrl(v)
+                    setTorrentFile(null)
+                    setProbe(null)
+                    setInspected(null)
+                  }}
+                  onPaste={(e) => {
+                    const text = e.clipboardData.getData('text')
+                    if (/^\s*curl(\s|$)/i.test(text)) {
+                      e.preventDefault()
+                      applyCurl(text)
+                    }
+                  }}
+                  onKeyDown={(e) => e.key === 'Enter' && void doProbe()}
+                />
+                {url && (
+                  <button
+                    type="button"
+                    className="composer-clear"
+                    aria-label="清空输入"
+                    title="清空"
+                    onClick={() => {
+                      setUrl('')
+                      setTorrentFile(null)
+                      setProbe(null)
+                      setInspected(null)
+                      setError('')
+                    }}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7">
+                      <path d="M2.5 2.5l7 7m0-7-7 7" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                )}
+              </>
+            )}
           </div>
-        </div>
-
-        <div className="url-row">
-          {localFile ? (
-            <input className="grow" value={`本地播放列表：${localFile.name}`} disabled />
-          ) : (
-            <input
-              className="grow url-input"
-              placeholder="粘贴 m3u8 / mpd 链接，或直接粘贴浏览器 cURL"
-              value={url}
-              onChange={(e) => {
-                const v = e.target.value
-                if (/^\s*curl(\s|$)/i.test(v)) {
-                  applyCurl(v)
-                  return
-                }
-                setUrl(v)
-              }}
-              onPaste={(e) => {
-                const text = e.clipboardData.getData('text')
-                if (/^\s*curl(\s|$)/i.test(text)) {
-                  e.preventDefault()
-                  applyCurl(text)
-                }
-              }}
-              onKeyDown={(e) => e.key === 'Enter' && void doProbe()}
-            />
-          )}
-          {localFile ? (
-            <span className="pill">{probing ? '解析中…' : '已解析'}</span>
+          {localFile || torrentActive ? (
+            <span className="pill composer-pill">
+              {probing ? '解析中…' : torrentActive ? '已识别种子' : '已解析'}
+            </span>
           ) : (
             <button
-              className="btn primary lg"
+              type="button"
+              className="btn primary composer-go"
               onClick={() => void doProbe()}
               disabled={probing || !url.trim()}
             >
-              {probing ? '解析中…' : '解析'}
+              {probing ? (
+                <>
+                  <span className="spinner" aria-hidden="true" />
+                  识别中…
+                </>
+              ) : (
+                '识别'
+              )}
             </button>
           )}
         </div>
 
         {!localFile && (
-          <div className="url-tools">
-            {!url.trim() && (
-              <button className="btn ghost small" onClick={() => void pasteFromClipboard()}>
+          <div className="composer-tools">
+            {!torrentActive && !url.trim() && (
+              <button type="button" className="tool-chip" onClick={() => void pasteFromClipboard()}>
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <rect x="3" y="2.5" width="10" height="11" rx="2" />
+                  <path d="M5.5 2.5V2a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v.5M5.5 6.5h5M5.5 9.5h3.5" strokeLinecap="round" />
+                </svg>
                 从剪贴板粘贴链接
               </button>
             )}
-            <button className="btn ghost small" onClick={() => void pasteCurlFromClipboard()}>
-              粘贴浏览器 cURL
-            </button>
-            <button
-              className={`btn ghost small${advanced ? ' active' : ''}`}
-              onClick={() => setAdvanced((v) => !v)}
-            >
-              {advanced ? '收起请求头' : '手动填写 Cookie / Referer'}
-            </button>
+            {!torrentActive && (
+              <button
+                type="button"
+                className="tool-chip"
+                onClick={() => torrentInputRef.current?.click()}
+                disabled={probing}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <path d="M4 2.5h5l3 3v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" strokeLinejoin="round" />
+                  <path d="M9 2.5v3h3" strokeLinejoin="round" />
+                </svg>
+                导入 .torrent 文件
+              </button>
+            )}
+            <input
+              ref={torrentInputRef}
+              type="file"
+              accept=".torrent,application/x-bittorrent"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void pickTorrentFile(file)
+              }}
+            />
+            {torrentActive && (
+              <button type="button" className="tool-chip" onClick={resetTorrent}>
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <path d="M6.8 9.2a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 1 0-4.2-4.2L7.6 4" strokeLinecap="round" />
+                  <path d="M9.2 6.8a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 1 0 4.2 4.2l1-1" strokeLinecap="round" />
+                </svg>
+                换回链接
+              </button>
+            )}
+            {!torrentActive && (
+              <>
+                <button
+                  type="button"
+                  className="tool-chip"
+                  onClick={() => void pasteCurlFromClipboard()}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <rect x="2" y="3" width="12" height="10" rx="2" />
+                    <path d="m5 6.5 2 1.5-2 1.5M8.5 9.8h2.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  粘贴浏览器 cURL
+                </button>
+                <button
+                  type="button"
+                  className={`tool-chip${advanced ? ' active' : ''}`}
+                  onClick={() => setAdvanced((v) => !v)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" strokeLinecap="round" />
+                    <circle cx="5.5" cy="4.5" r="1.4" fill="var(--bg-surface)" />
+                    <circle cx="10.5" cy="8" r="1.4" fill="var(--bg-surface)" />
+                    <circle cx="6.5" cy="11.5" r="1.4" fill="var(--bg-surface)" />
+                  </svg>
+                  {advanced ? '收起请求头' : '请求头 / Cookie'}
+                </button>
+              </>
+            )}
             {hasAuth && <span className="badge accent">已带鉴权请求头</span>}
             {!hasAuth && manualHeaders.length > 0 && (
               <span className="badge">已填 {manualHeaders.length} 条请求头</span>
@@ -429,8 +653,14 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
         )}
 
         {!localFile && (
-          <div className="proxy-line">
-            <span className="field-label">解析出口</span>
+          <div className="composer-proxy">
+            <span className="composer-proxy-label">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                <circle cx="8" cy="8" r="5.5" />
+                <path d="M2.5 8h11M8 2.5c1.6 1.5 2.4 3.4 2.4 5.5S9.6 12 8 13.5M8 2.5C6.4 4 5.6 5.9 5.6 8s.8 4 2.4 5.5" />
+              </svg>
+              网络出口
+            </span>
             <select value={probeProxy} onChange={(e) => setProbeProxy(e.target.value)}>
               <option value="rule">跟随规则 · {globalProxyLabel}</option>
               <option value="direct">强制直连</option>
@@ -445,7 +675,7 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
                 onChange={(e) => setCustomProxy(e.target.value)}
               />
             )}
-            <span className="faint small">仅本次解析生效，不改设置</span>
+            <span className="faint small">仅本次识别生效，不修改全局设置</span>
           </div>
         )}
 
@@ -478,9 +708,28 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
         )}
 
         {error && <p className="error small probe-error">{error}</p>}
+        {direct && direct.engineReady === false && (
+          <p className="notice warn small">
+            {direct.engineMessage || '该下载类型需要的引擎尚未就绪'}
+          </p>
+        )}
+        {direct?.isHtml && (
+          <div className="notice warn small" style={{ marginTop: 12 }}>
+            <strong>这看起来是网页（text/html），不一定是文件。</strong>
+            <label className="radio-row" style={{ marginTop: 6 }}>
+              <input
+                type="checkbox"
+                checked={confirmedHtml}
+                onChange={(e) => setConfirmedHtml(e.target.checked)}
+              />
+              <span>我确认要把它按文件下载</span>
+            </label>
+          </div>
+        )}
         {isDenied && (
           <div className="error-actions">
             <button
+              type="button"
               className="btn small"
               onClick={async () => {
                 setUseBrowserUA(true)
@@ -490,10 +739,10 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
             >
               用浏览器 UA 重试
             </button>
-            <button className="btn small primary" onClick={() => void pasteCurlFromClipboard()}>
+            <button type="button" className="btn small primary" onClick={() => void pasteCurlFromClipboard()}>
               粘贴浏览器 cURL
             </button>
-            <button className="btn small" onClick={() => setAdvanced(true)}>
+            <button type="button" className="btn small" onClick={() => setAdvanced(true)}>
               手动填写请求头
             </button>
             <span className="faint small">站点常用 UA / Referer / Cookie 拦直链</span>
@@ -501,8 +750,9 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
         )}
       </section>
 
-      {probe && (
+      {(probe || direct) && (
         <>
+          {probe && (
           <section className="card">
             <div className="card-head">
               <div>
@@ -522,127 +772,206 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
               onChange={setSelection}
             />
           </section>
+          )}
 
           <section className="card">
             <h2>输出设置</h2>
-
-            <div className="field">
-              <label>文件名</label>
-              <input
-                placeholder={`${probe.saveName}.mp4`}
-                value={fileName}
-                onChange={(e) => setFileName(e.target.value)}
-              />
-              <div className="hint">
-                可以直接写扩展名决定容器：<code>.mp4</code> / <code>.mkv</code> /{' '}
-                <code>.ts</code>（留空则用 {probe.saveName}）
+            <div className="form-grid">
+              <div className={`form-field${probe ? '' : ' full'}`}>
+                <label>文件名</label>
+                <input
+                  placeholder={direct?.saveName || `${probe?.saveName || 'download'}.mp4`}
+                  value={fileName}
+                  onChange={(e) => setFileName(e.target.value)}
+                />
+                {direct ? (
+                  <div className="hint">
+                    {direct.kind === 'torrent'
+                      ? `BTIH：${direct.infoHash}；${direct.fileCount ?? 0} 个文件 · ${humanSize(direct.totalBytes ?? 0)}，种子导入后直接开始 BT 下载`
+                      : direct.kind === 'magnet'
+                        ? `BTIH：${direct.infoHash}；任务名称用于展示，实际文件以种子元数据为准`
+                        : `${direct.mime || '普通文件'}${direct.totalBytes ? ` · ${humanSize(direct.totalBytes)}` : ''}${direct.acceptRanges === false ? ' · 不支持分段续传' : ''}`}
+                  </div>
+                ) : (
+                  <div className="hint">
+                    可以直接写扩展名决定容器：<code>.mp4</code> / <code>.mkv</code> /{' '}
+                    <code>.ts</code>（留空则用 {probe?.saveName}）
+                  </div>
+                )}
+                {direct?.kind === 'torrent' && direct.files && direct.files.length > 0 && (
+                  <div className="hint" style={{ wordBreak: 'break-all' }}>
+                    包含：
+                    {direct.files
+                      .slice(0, 5)
+                      .map((f) => `${f.path}（${humanSize(f.size)}）`)
+                      .join('、')}
+                    {direct.filesTruncated || (direct.fileCount ?? 0) > direct.files.length
+                      ? ` 等 ${direct.fileCount} 个文件`
+                      : ''}
+                  </div>
+                )}
+                {direct?.kind === 'http' && (
+                  <label className="radio-row" style={{ marginTop: 2 }}>
+                    <input
+                      type="checkbox"
+                      checked={overwrite}
+                      onChange={(e) => setOverwrite(e.target.checked)}
+                    />
+                    <span>
+                      同名文件已存在时覆盖
+                      <span className="muted small"> · 默认自动改名为「文件名 (1)」</span>
+                    </span>
+                  </label>
+                )}
               </div>
-            </div>
 
-            <div className="field">
-              <label>保存目录</label>
-              <div className="row">
-                <div className="dir-combo" ref={dirComboRef}>
-                  <input
-                    className="dir-combo-input"
-                    placeholder="选择或输入保存目录"
-                    value={saveDir}
-                    onFocus={() => setDirMenuOpen(false)}
-                    onChange={(e) => {
-                      setSaveDirTouched(true)
-                      setSaveDir(e.target.value)
-                    }}
-                  />
-                  {recentDirs.length > 0 && (
-                    <button
-                      type="button"
-                      className={`dir-combo-toggle${dirMenuOpen ? ' open' : ''}`}
-                      aria-label="最近保存目录"
-                      aria-expanded={dirMenuOpen}
-                      title="最近下载目录"
-                      onClick={() => setDirMenuOpen((v) => !v)}
-                    >
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6">
-                        <path d="M2.5 4.5 6 8l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </button>
-                  )}
-                  {dirMenuOpen && (
-                    <div className="dir-combo-menu" role="listbox">
-                      {recentDirs.map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          role="option"
-                          aria-selected={d === saveDir}
-                          className={`dir-combo-item${d === saveDir ? ' active' : ''}`}
-                          title={d}
-                          onClick={() => {
-                            setSaveDirTouched(true)
-                            setSaveDir(d)
-                            setDirMenuOpen(false)
-                          }}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4">
-                            <path
-                              d="M1.5 3.5A1.5 1.5 0 0 1 3 2h2.6l1.2 1.5H11a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 11 12H3a1.5 1.5 0 0 1-1.5-1.5v-7Z"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>{d}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+              {probe && (
+                <div className="form-field">
+                  <label>混流格式</label>
+                  <select value={muxFormat} onChange={(e) => setMuxFormat(e.target.value)}>
+                    <option value="mp4">mp4</option>
+                    <option value="mkv">mkv（兼容性更好）</option>
+                    <option value="none">不混流，只留合并结果</option>
+                  </select>
+                  <div className="hint">
+                    带 <code>timed_id3</code> 之类数据轨的流，mp4 容器会失败，换 mkv 通常能过
+                  </div>
                 </div>
-                <button
-                  className="btn"
-                  onClick={() => {
-                    setDirMenuOpen(false)
-                    setDirOpen(true)
-                  }}
-                >
-                  选择
-                </button>
-              </div>
-            </div>
+              )}
 
-            <div className="field">
-              <label>混流</label>
-              <select value={muxFormat} onChange={(e) => setMuxFormat(e.target.value)}>
-                <option value="mp4">mp4</option>
-                <option value="mkv">mkv（兼容性更好）</option>
-                <option value="none">不混流，只留合并结果</option>
-              </select>
-              <div className="hint">
-                带 <code>timed_id3</code> 之类数据轨的流，mp4 容器会失败，换 mkv 通常能过
+              <div className="form-field full">
+                <label>保存目录</label>
+                <div className="row">
+                  <div className="dir-combo" ref={dirComboRef}>
+                    <input
+                      className="dir-combo-input"
+                      placeholder="选择或输入保存目录"
+                      value={saveDir}
+                      onFocus={() => setDirMenuOpen(false)}
+                      onChange={(e) => {
+                        setSaveDirTouched(true)
+                        setSaveDir(e.target.value)
+                      }}
+                    />
+                    {recentDirs.length > 0 && (
+                      <button
+                        type="button"
+                        className={`dir-combo-toggle${dirMenuOpen ? ' open' : ''}`}
+                        aria-label="最近保存目录"
+                        aria-expanded={dirMenuOpen}
+                        title="最近下载目录"
+                        onClick={() => setDirMenuOpen((v) => !v)}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6">
+                          <path d="M2.5 4.5 6 8l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </button>
+                    )}
+                    {dirMenuOpen && (
+                      <div className="dir-combo-menu" role="listbox">
+                        {recentDirs.map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            role="option"
+                            aria-selected={d === saveDir}
+                            className={`dir-combo-item${d === saveDir ? ' active' : ''}`}
+                            title={d}
+                            onClick={() => {
+                              setSaveDirTouched(true)
+                              setSaveDir(d)
+                              setDirMenuOpen(false)
+                            }}
+                          >
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4">
+                              <path
+                                d="M1.5 3.5A1.5 1.5 0 0 1 3 2h2.6l1.2 1.5H11a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 11 12H3a1.5 1.5 0 0 1-1.5-1.5v-7Z"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                            <span>{d}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setDirMenuOpen(false)
+                      setDirOpen(true)
+                    }}
+                  >
+                    选择
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div className="field">
-              <label>网络代理</label>
-              <div className="row wrap">
-                <select value={proxyMode} onChange={(e) => setProxyMode(e.target.value)}>
-                  <option value="rule">
-                    {probeOverride ? '跟随规则（可能与本次解析不同）' : `跟随规则 · ${probe.proxy}`}
-                  </option>
-                  <option value="direct">强制直连</option>
-                  <option value="system">强制系统代理</option>
-                  {customProbeProxy && (
-                    <option value={customProbeProxy}>本次解析 · {customProbeProxy}</option>
-                  )}
-                </select>
-                <span className="faint small">
-                  {probeOverride
-                    ? `本次解析出口 ${probe.proxy}`
-                    : probe.proxyRule
-                      ? `命中规则 ${probe.proxyRule}`
-                      : '未命中规则，按全局设置'}
-                </span>
-              </div>
+              {direct?.kind === 'http' && (
+                <>
+                  <div className="form-field">
+                    <label>下载连接数</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={16}
+                      value={connections}
+                      onChange={(e) => setConnections(Math.max(1, Math.min(16, Number(e.target.value) || 1)))}
+                    />
+                    <div className="hint">服务器不支持 Range 时，aria2 会自动减少分段连接</div>
+                  </div>
+                  <div className="form-field">
+                    <label>下载限速（可选）</label>
+                    <input
+                      placeholder="例如 5M、500K；留空不限速"
+                      value={directMaxSpeed}
+                      onChange={(e) => setDirectMaxSpeed(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+
+              {direct && direct.kind !== 'http' && (
+                <div className="form-field">
+                  <label>下载限速（可选）</label>
+                  <input
+                    placeholder="例如 5M、500K；留空不限速"
+                    value={directMaxSpeed}
+                    onChange={(e) => setDirectMaxSpeed(e.target.value)}
+                  />
+                </div>
+              )}
+
+              <div className="form-field full">
+                <label>网络代理</label>
+                  <div className="row wrap">
+                    <select value={proxyMode} onChange={(e) => setProxyMode(e.target.value)}>
+                      <option value="rule">
+                        {probeOverride
+                          ? '跟随规则（可能与本次识别不同）'
+                          : `跟随规则 · ${probe?.proxy || globalProxyLabel}`}
+                      </option>
+                      <option value="direct">强制直连</option>
+                      <option value="system">强制系统代理</option>
+                      {customProbeProxy && (
+                        <option value={customProbeProxy}>本次识别 · {customProbeProxy}</option>
+                      )}
+                    </select>
+                    <span className="faint small">
+                      {direct?.kind === 'magnet' || direct?.kind === 'torrent'
+                        ? '代理不保证接管 BT peer 流量；P2P 网络可能暴露本机 IP'
+                        : probeOverride
+                          ? `本次识别出口 ${probe?.proxy || globalProxyLabel}`
+                          : probe?.proxyRule
+                            ? `命中规则 ${probe.proxyRule}`
+                            : '未命中规则，按全局设置'}
+                    </span>
+                  </div>
+                </div>
             </div>
           </section>
 
+          {probe && (
           <section className="card adv-card">
             <div className="card-head adv-head">
               <div>
@@ -677,29 +1006,44 @@ export function NewTaskForm({ settings, onCreated, onPlayCreated, toast, initial
               </>
             )}
           </section>
+          )}
 
           <div className="modal-actions">
-            <span className="faint small">已选 {selectedCount} 条轨道</span>
-            <button
-              className="btn"
-              onClick={() => void startPlay()}
-              disabled={starting || playLoading || playableCount === 0}
-              title="使用系统原生 HLS 播放器在线预览"
-            >
-              {playLoading ? '准备播放…' : '在线播放'}
-            </button>
-            <button
-              className="btn"
-              onClick={() => void startAndPlay()}
-              disabled={starting || selectedCount === 0 || !saveDir || playableCount === 0}
-              title="开始下载并立即播放：已下载分片读本地，未下载部分自动回源"
-            >
-              {starting ? '提交中…' : '边下边播'}
-            </button>
+            <span className="modal-actions-info">
+              {direct
+                ? `${direct.kind === 'torrent' ? 'BT' : direct.kind.toUpperCase()} · ${fileName.trim() || direct.saveName}`
+                : `已选 ${selectedCount} 条轨道`}
+            </span>
+            {probe && (
+              <>
+                <button
+                  className="btn"
+                  onClick={() => void startPlay()}
+                  disabled={starting || playLoading || playableCount === 0}
+                  title="使用系统原生 HLS 播放器在线预览"
+                >
+                  {playLoading ? '准备播放…' : '在线播放'}
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => void startAndPlay()}
+                  disabled={starting || selectedCount === 0 || !saveDir || playableCount === 0}
+                  title="开始下载并立即播放：已下载分片读本地，未下载部分自动回源"
+                >
+                  {starting ? '提交中…' : '边下边播'}
+                </button>
+              </>
+            )}
             <button
               className="btn primary"
               onClick={start}
-              disabled={starting || selectedCount === 0 || !saveDir}
+              disabled={
+                starting ||
+                !saveDir ||
+                (!direct && selectedCount === 0) ||
+                (!!direct && direct.engineReady === false) ||
+                (!!direct?.isHtml && !confirmedHtml)
+              }
             >
               {starting ? '提交中…' : '开始下载'}
             </button>

@@ -1,4 +1,32 @@
 export type MediaType = 'video' | 'audio' | 'subtitle'
+export type JobKind = 'stream' | 'http' | 'magnet'
+export type EngineKind = 'nm3u8dl' | 'aria2'
+
+export interface TorrentFilePreview {
+  path: string
+  size: number
+}
+
+export interface InspectResponse {
+  /** torrent = 本地 .torrent 文件解析结果（创建任务时按 kind=magnet + torrentBase64 提交） */
+  kind: JobKind | 'torrent'
+  url: string
+  finalUrl?: string
+  saveName: string
+  infoHash?: string
+  mime?: string
+  totalBytes?: number
+  acceptRanges?: boolean
+  /** 看起来是网页（text/html）而不是文件，需要用户确认后再下载 */
+  isHtml?: boolean
+  /** 目标引擎（aria2c）是否可用 */
+  engineReady?: boolean
+  engineMessage?: string | null
+  /** .torrent 文件清单（最多前 500 个） */
+  files?: TorrentFilePreview[]
+  fileCount?: number
+  filesTruncated?: boolean
+}
 
 export interface StreamDto {
   id: string
@@ -74,6 +102,47 @@ export interface FfmpegCandidate {
   native: boolean
   /** 实际使用的那一个 */
   chosen: boolean
+}
+
+export interface P2POptions {
+  enableDht: boolean
+  enablePex: boolean
+  enableLpd: boolean
+  maxPeers: number
+  /** 0 = 自动（aria2 默认端口段） */
+  listenPort: number
+  /** 下载完成后做种时长（分钟），0 = 完成即停止 */
+  seedTime: number
+  /** 全局上传限速，如 100K / 1M，空串不限 */
+  uploadLimit: string
+  /** aria2 引擎全局下载限速，空串不限 */
+  downloadLimit: string
+  /** 自定义 Tracker 列表（每项一个 udp/http/https/ws 地址），应用到新建 BT 任务 */
+  trackers: string[]
+  /** 动态 Tracker 列表订阅地址（http/https 纯文本列表，最多 10 个） */
+  trackerUrls: string[]
+  /** 动态 Tracker 列表自动刷新间隔（小时）；0 表示仅保存配置变更或手动更新时刷新 */
+  trackerUpdateIntervalHours: number
+}
+
+export interface TrackerSourceStatus {
+  url: string
+  ok: boolean
+  count: number
+  error?: string | null
+  fetchedAt?: number | null
+}
+
+export interface TrackerStatusResponse {
+  urls: string[]
+  intervalHours: number
+  manualCount: number
+  remoteCount: number
+  sample: string[]
+  updatedAt?: number | null
+  lastAttemptAt?: number | null
+  sources: TrackerSourceStatus[]
+  stale: boolean
 }
 
 export interface FfmpegSource {
@@ -186,6 +255,7 @@ export interface Settings {
   updater?: UpdaterOptions
   /** 老版本 settings.json 可能没有这个字段 */
   advanced?: AdvancedOptions
+  p2p: P2POptions
 }
 
 export interface SaveDirStatus {
@@ -193,6 +263,37 @@ export interface SaveDirStatus {
   exists: boolean
   writable: boolean
   ready: boolean
+}
+
+export interface Aria2Status {
+  available: boolean
+  /** 引导接口使用 ready 字段，含义同 available */
+  ready?: boolean
+  path?: string | null
+  version?: string | null
+  running: boolean
+}
+
+export interface EngineStatusResponse {
+  kernel: { ready: boolean; path?: string | null; version?: string | null }
+  ffmpeg: {
+    ready: boolean
+    path?: string | null
+    arch?: string | null
+    version?: string | null
+    needsRosetta: boolean
+    native: boolean
+  }
+  aria2: {
+    ready: boolean
+    path?: string | null
+    version?: string | null
+    running: boolean
+    managedPath: string
+  }
+  brew: { available: boolean; path?: string | null }
+  dataDir: string
+  hostArch: string
 }
 
 export interface OnboardingStatus {
@@ -211,6 +312,7 @@ export interface OnboardingStatus {
       needsRosetta: boolean
       native: boolean
     }
+    aria2: Aria2Status
     saveDir: SaveDirStatus
   }
 }
@@ -275,6 +377,8 @@ export interface LogLine {
 
 export interface JobView {
   id: string
+  kind: JobKind
+  engine: EngineKind
   url: string
   saveName: string
   saveDir: string
@@ -287,8 +391,12 @@ export interface JobView {
   bytes: number
   totalBytes: number
   speed: number
+  uploadSpeed: number
   eta?: number | null
   percent: number
+  peers?: number | null
+  seeders?: number | null
+  statusDetail?: string | null
   outputs: string[]
   proxy: string
   /** 排队位置（1 起，仅 queued 有值） */
@@ -308,6 +416,7 @@ export interface Health {
   uptimeSecs: number
   rid: string
   kernel: { path?: string | null; version?: string | null }
+  aria2?: Aria2Status
   /** 前端资源指纹：壳用它判断是否需要重启 daemon 以加载新前端 */
   assetHash?: string | null
 }
@@ -355,9 +464,13 @@ export type ServerEvent =
       bytes: number
       totalBytes: number
       speed: number
+      uploadSpeed?: number
+      peers?: number
+      seeders?: number
+      statusDetail?: string
       eta?: number | null
       percent: number
-      human: { bytes: string; total: string; speed: string }
+      human?: { bytes: string; total: string; speed: string }
     }
   | { type: 'job.log'; jobId: string; level: string; text: string }
   | { type: 'job.done'; jobId: string; state: JobState; exitCode: number; outputs: string[] }

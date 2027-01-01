@@ -214,41 +214,59 @@ export function PlayerSurface({ url, tracks, source = 'online', variant = 'modal
   }
 
   const isWindow = variant === 'window'
+  const engineLabel = engine === 'hls' ? '内置 hls.js' : engine === 'native' ? '系统原生 HLS' : ''
 
   return (
     <div className={`player-wrap${isWindow ? ' player-wrap-window' : ''}`}>
-      <video
-        key={attempt}
-        ref={videoRef}
-        className={`player-video${isWindow ? ' player-video-window' : ''}`}
-        hidden={!!error}
-        controls
-        autoPlay
-        playsInline
-        onError={onVideoError}
-      />
-      {error ? (
-        <>
-          <p className="notice player-error">{error}</p>
-          <div className="row" style={{ marginTop: 10, gap: 8 }}>
-            <button className="btn small" onClick={() => setAttempt((a) => a + 1)}>
-              重试
-            </button>
-            <span className="faint small">如仍失败，可关闭后重新解析链接，或直接开始下载</span>
+      <div className={`player-stage${isWindow ? ' player-stage-window' : ''}`}>
+        <video
+          key={attempt}
+          ref={videoRef}
+          className={`player-video${isWindow ? ' player-video-window' : ''}`}
+          hidden={!!error}
+          controls
+          autoPlay
+          playsInline
+          onError={onVideoError}
+        />
+        {phase === 'checking' && !error && (
+          <div className="player-overlay" role="status" aria-live="polite">
+            <span className="spinner lg" aria-hidden="true" />
+            <span>正在检查播放列表并初始化播放器…</span>
           </div>
-        </>
-      ) : phase === 'checking' ? (
-        <p className="faint small" style={{ marginTop: 10 }}>
-          正在检查播放列表并初始化播放器…
-        </p>
-      ) : (
-        <p className="faint small" style={{ marginTop: 10 }}>
-          {source === 'job'
-            ? '已下载分片优先从本地读取，未下载部分自动回源（加密流由本机解密）。'
-            : '流经本机 daemon 代理播放，沿用本次解析的 Cookie / Referer / UA 与代理出口。'}
-          播放器：{engine === 'hls' ? '内置 hls.js' : '系统原生 HLS'}
-        </p>
-      )}
+        )}
+        {error && (
+          <div className="player-error-box" role="alert">
+            <span className="player-error-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <circle cx="10" cy="10" r="7.5" />
+                <path d="M10 6v4.6" strokeLinecap="round" />
+                <circle cx="10" cy="13.6" r="0.9" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
+            <strong>无法播放</strong>
+            <p>{error}</p>
+            <div className="player-error-actions">
+              <button className="btn primary small" onClick={() => setAttempt((a) => a + 1)}>
+                重试
+              </button>
+              <span className="faint small">如仍失败，可关闭后重新解析链接，或直接开始下载</span>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="player-meta">
+        {error ? (
+          <span>播放前检查失败，不会影响已经创建的任务</span>
+        ) : (
+          <span>
+            {source === 'job'
+              ? '已下载分片优先从本地读取，未下载部分自动回源（加密流由本机解密）。'
+              : '流经本机 daemon 代理播放，沿用本次解析的 Cookie / Referer / UA 与代理出口。'}
+          </span>
+        )}
+        {phase === 'ready' && engineLabel && <span className="badge">播放器：{engineLabel}</span>}
+      </div>
     </div>
   )
 }
